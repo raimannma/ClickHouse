@@ -19,6 +19,8 @@
 #include <DataTypes/DataTypeUUID.h>
 
 #include <Common/typeid_cast.h>
+#include <Common/PODArray.h>
+#include <base/unaligned.h>
 
 
 namespace DB
@@ -229,7 +231,17 @@ public:
                     for (size_t i = 0; i < input_rows_count; ++i)
                     {
                         size_t copy_size = std::min(static_cast<UInt64>(sizeof(ToFieldType)), offsets_from[i] - offset);
-                        if constexpr (std::endian::native == std::endian::little)
+                        if constexpr (std::endian::native == std::endian::little && sizeof(ToFieldType) <= sizeof(UInt64))
+                        {
+                            /// Instead of a variable-size `memcpy` per row: the chars of `ColumnString` are padded,
+                            /// so a full word can be loaded and the bytes past the end of the string masked off.
+                            static_assert(PADDING_FOR_SIMD - 1 >= sizeof(UInt64));
+                            UInt64 word = unalignedLoad<UInt64>(&data_from[offset]);
+                            if (copy_size < sizeof(UInt64))
+                                word &= (UInt64(1) << (copy_size * 8)) - 1;
+                            memcpy(&vec_res[i], &word, sizeof(ToFieldType));
+                        }
+                        else if constexpr (std::endian::native == std::endian::little)
                             memcpy(&vec_res[i],
                                 &data_from[offset],
                                 copy_size);

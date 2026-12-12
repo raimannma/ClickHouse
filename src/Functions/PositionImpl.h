@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <Common/ByteMatchMask.h>
 #include <Common/Volnitsky.h>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -165,6 +167,23 @@ struct PositionCaseInsensitiveUTF8
     }
 };
 
+/// Whether a needle of one byte can be found with `forEachByteMatch` instead of the searcher, which pays a call per
+/// match and dominates for short strings. Not for the UTF-8 case-insensitive search: it also matches non-ASCII
+/// characters to ASCII ones.
+template <typename Impl>
+constexpr bool supports_single_byte_needle = std::is_same_v<Impl, PositionCaseSensitiveASCII>
+    || std::is_same_v<Impl, PositionCaseSensitiveUTF8> || std::is_same_v<Impl, PositionCaseInsensitiveASCII>;
+
+/// The byte that a one-byte needle matches besides itself: the other case for the ASCII case-insensitive search.
+template <typename Impl>
+UInt8 otherByteMatchingSingleByteNeedle(UInt8 byte)
+{
+    if constexpr (std::is_same_v<Impl, PositionCaseInsensitiveASCII>)
+        if (isAlphaASCII(static_cast<char>(byte)))
+            return static_cast<UInt8>(byte ^ 0x20);
+    return byte;
+}
+
 
 template <typename Name, typename Impl>
 struct PositionImpl
@@ -236,6 +255,32 @@ struct PositionImpl
                 prev_offset = haystack_offsets[i];
             }
             return;
+        }
+
+        /// Scan all strings at once with a bit mask of the matches. Not for the ASCII case-insensitive search: when only
+        /// the first match in each string is needed, its searcher was measured to be as fast.
+        if constexpr (supports_single_byte_needle<Impl> && !std::is_same_v<Impl, PositionCaseInsensitiveASCII>)
+        {
+            if (needle.size() == 1 && start_pos == nullptr)
+            {
+                size_t row = 0;
+                forEachByteMatch(begin, end, static_cast<UInt8>(needle[0]), [&](const UInt8 * match)
+                {
+                    /// The rows before the one with the match have no match.
+                    while (row < input_rows_count && begin + haystack_offsets[row] <= match)
+                        res[row++] = 0;
+                    if (row == input_rows_count)
+                        return end;
+                    res[row] = 1 + Impl::countChars(
+                        reinterpret_cast<const char *>(begin + haystack_offsets[static_cast<ssize_t>(row) - 1]),
+                        reinterpret_cast<const char *>(match));
+                    /// Only the first match in a row matters: continue from the next row.
+                    return static_cast<const UInt8 *>(begin + haystack_offsets[row++]);
+                });
+                for (; row < input_rows_count; ++row)
+                    res[row] = 0;
+                return;
+            }
         }
 
         /// Current index in the column of strings.

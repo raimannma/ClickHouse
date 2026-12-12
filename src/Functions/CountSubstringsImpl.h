@@ -61,6 +61,29 @@ struct CountSubstringsImpl
         if (needle.empty())
             return; /// Return all zeros; the entry checkpoint above already observed the deadline.
 
+        /// One byte: count the matches of all strings at once with a bit mask (see `supports_single_byte_needle`).
+        if constexpr (supports_single_byte_needle<Impl>)
+        {
+            if (needle.size() == 1 && start_pos == nullptr)
+            {
+                const auto byte = static_cast<UInt8>(needle[0]);
+                size_t row = 0;
+                const UInt8 * charged_up_to = begin;
+                forEachByteMatch(begin, end, byte, otherByteMatchingSingleByteNeedle<Impl>(byte), [&](const UInt8 * match)
+                {
+                    budget.charge(match - charged_up_to);
+                    charged_up_to = match;
+                    while (row < input_rows_count && begin + haystack_offsets[row] <= match)
+                        ++row;
+                    if (row < input_rows_count)
+                        ++res[row];
+                    return match + 1;
+                });
+                budget.charge(end - charged_up_to);
+                return;
+            }
+        }
+
         /// Current index in the column of strings.
         size_t i = 0;
 

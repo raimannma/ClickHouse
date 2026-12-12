@@ -2,11 +2,11 @@
 #include <Functions/FunctionsStringSearch.h>
 
 #include <algorithm>
+#include <bit>
 #include <string>
 #include <vector>
 #include <Common/ByteMatchMask.h>
 #include <Common/Volnitsky.h>
-#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -167,21 +167,40 @@ struct PositionCaseInsensitiveUTF8
     }
 };
 
-/// Whether a needle of one byte can be found with `forEachByteMatch` instead of the searcher, which pays a call per
-/// match and dominates for short strings. Not for the UTF-8 case-insensitive search: it also matches non-ASCII
-/// characters to ASCII ones.
-template <typename Impl>
-constexpr bool supports_single_byte_needle = std::is_same_v<Impl, PositionCaseSensitiveASCII>
-    || std::is_same_v<Impl, PositionCaseSensitiveUTF8> || std::is_same_v<Impl, PositionCaseInsensitiveASCII>;
-
-/// The byte that a one-byte needle matches besides itself: the other case for the ASCII case-insensitive search.
-template <typename Impl>
-UInt8 otherByteMatchingSingleByteNeedle(UInt8 byte)
+/// Calls `f(pointer)` for the bytes in [begin, end) that equal `byte` or `other_byte`, in order, with `byteMatchMask64`
+/// instead of a search call per match, which dominates for short strings. `f` returns where to continue (after the
+/// match): the matches before that are skipped, e.g. the rest of a string when only the first match in it matters.
+template <typename F>
+void forEachByteMatch(const UInt8 * begin, const UInt8 * end, UInt8 byte, UInt8 other_byte, F && f)
 {
-    if constexpr (std::is_same_v<Impl, PositionCaseInsensitiveASCII>)
-        if (isAlphaASCII(static_cast<char>(byte)))
-            return static_cast<UInt8>(byte ^ 0x20);
-    return byte;
+    const UInt8 * pos = begin;
+    while (end - pos >= 64)
+    {
+        const char * data = reinterpret_cast<const char *>(pos);
+        UInt64 mask = byteMatchMask64(data, static_cast<char>(byte));
+        if (other_byte != byte)
+            mask |= byteMatchMask64(data, static_cast<char>(other_byte));
+
+        const UInt8 * next = pos + 64;
+        while (mask)
+        {
+            const UInt8 * resume = f(pos + std::countr_zero(mask));
+            if (resume >= next)
+            {
+                next = resume;
+                break;
+            }
+            mask &= ~UInt64{0} << (resume - pos); /// `resume - pos` is in [1, 63] here.
+        }
+        pos = next;
+    }
+    while (pos < end)
+    {
+        if (*pos == byte || *pos == other_byte)
+            pos = f(pos);
+        else
+            ++pos;
+    }
 }
 
 
@@ -257,14 +276,15 @@ struct PositionImpl
             return;
         }
 
-        /// Scan all strings at once with a bit mask of the matches. Not for the ASCII case-insensitive search: when only
-        /// the first match in each string is needed, its searcher was measured to be as fast.
-        if constexpr (supports_single_byte_needle<Impl> && !std::is_same_v<Impl, PositionCaseInsensitiveASCII>)
+        /// A needle of one byte: scan all strings at once with `forEachByteMatch`. Not for the case-insensitive search:
+        /// the ASCII searcher was measured to be as fast when only the first match in each string is needed, and the UTF-8
+        /// one also matches non-ASCII characters to ASCII ones.
+        if constexpr (std::is_same_v<Impl, PositionCaseSensitiveASCII> || std::is_same_v<Impl, PositionCaseSensitiveUTF8>)
         {
             if (needle.size() == 1 && start_pos == nullptr)
             {
                 size_t row = 0;
-                forEachByteMatch(begin, end, static_cast<UInt8>(needle[0]), [&](const UInt8 * match)
+                forEachByteMatch(begin, end, static_cast<UInt8>(needle[0]), static_cast<UInt8>(needle[0]), [&](const UInt8 * match)
                 {
                     /// The rows before the one with the match have no match.
                     while (row < input_rows_count && begin + haystack_offsets[row] <= match)
@@ -275,7 +295,7 @@ struct PositionImpl
                         reinterpret_cast<const char *>(begin + haystack_offsets[static_cast<ssize_t>(row) - 1]),
                         reinterpret_cast<const char *>(match));
                     /// Only the first match in a row matters: continue from the next row.
-                    return static_cast<const UInt8 *>(begin + haystack_offsets[row++]);
+                    return begin + haystack_offsets[row++];
                 });
                 for (; row < input_rows_count; ++row)
                     res[row] = 0;

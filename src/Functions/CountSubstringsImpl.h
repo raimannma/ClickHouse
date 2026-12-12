@@ -2,6 +2,7 @@
 
 #include <Interpreters/CancellationBudget.h>
 #include <Functions/PositionImpl.h>
+#include <Common/StringUtils.h>
 
 #include <functional>
 #include <string>
@@ -61,15 +62,21 @@ struct CountSubstringsImpl
         if (needle.empty())
             return; /// Return all zeros; the entry checkpoint above already observed the deadline.
 
-        /// One byte: count the matches of all strings at once with a bit mask (see `supports_single_byte_needle`).
-        if constexpr (supports_single_byte_needle<Impl>)
+        /// A needle of one byte: count the matches of all strings at once with `forEachByteMatch`, for the ASCII
+        /// case-insensitive search in both cases of a letter. Not for the UTF-8 case-insensitive search: it also matches
+        /// non-ASCII characters to ASCII ones.
+        if constexpr (!std::is_same_v<Impl, PositionCaseInsensitiveUTF8>)
         {
             if (needle.size() == 1 && start_pos == nullptr)
             {
                 const auto byte = static_cast<UInt8>(needle[0]);
+                UInt8 other_byte = byte;
+                if constexpr (std::is_same_v<Impl, PositionCaseInsensitiveASCII>)
+                    if (isAlphaASCII(needle[0]))
+                        other_byte = static_cast<UInt8>(alternateCaseIfAlphaASCII(needle[0]));
                 size_t row = 0;
                 const UInt8 * charged_up_to = begin;
-                forEachByteMatch(begin, end, byte, otherByteMatchingSingleByteNeedle<Impl>(byte), [&](const UInt8 * match)
+                forEachByteMatch(begin, end, byte, other_byte, [&](const UInt8 * match)
                 {
                     budget.charge(match - charged_up_to);
                     charged_up_to = match;

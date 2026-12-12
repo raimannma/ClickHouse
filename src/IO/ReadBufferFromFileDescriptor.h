@@ -96,8 +96,11 @@ public:
     size_t readBigAt(char * to, size_t n, size_t offset, const std::function<bool(size_t)> &) const override;
     bool supportsReadAt() override { return use_pread; }
 
-    /// Reads what does not fit into the internal buffer directly into `to`, without copying it through the buffer.
+    /// Reads directly into `to`, without copying through the internal buffer, what remains of a request once it is at least
+    /// `min_direct_read_size` (or the size of the buffer, if smaller): from there a system call per read costs less than
+    /// copying the data once more.
     [[nodiscard]] size_t readBig(char * to, size_t n) override;
+    static constexpr size_t min_direct_read_size = 64 * 1024;
 };
 
 

@@ -631,8 +631,6 @@ size_t ReadBufferFromFileDescriptor::readBig(char * to, size_t n)
         }
 
         /// Small reads, and O_DIRECT with its aligned buffer, go through the internal buffer, as `read` does.
-        /// From 64 KiB on, a system call per read costs less than copying the data once more.
-        static constexpr size_t min_direct_read_size = 64 * 1024;
         if (n - bytes_copied < std::min(internal_buffer.size(), min_direct_read_size) || required_alignment > 1
             || nextimpl_working_buffer_offset)
         {

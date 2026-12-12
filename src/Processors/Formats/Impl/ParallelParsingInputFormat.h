@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <Processors/Formats/IInputFormat.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
@@ -11,7 +13,6 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/ReadBuffer.h>
-#include <optional>
 #include <IO/SharedThreadPools.h>
 #include <Processors/Formats/IRowInputFormat.h>
 

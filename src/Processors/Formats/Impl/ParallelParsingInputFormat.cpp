@@ -62,7 +62,7 @@ void ParallelParsingInputFormat::ReadBufferIntoSegment::startSegment(Memory<> & 
 {
     /// The data read past the end of the previous segment begins this one.
     const size_t carried = available();
-    segment_.resize(carried);
+    segment_.resizeAmortized(carried);
     if (carried)
         memcpy(segment_.data(), position(), carried);
     segment_.resize(0);
@@ -76,8 +76,7 @@ void ParallelParsingInputFormat::ReadBufferIntoSegment::startSegment(Memory<> & 
 
 bool ParallelParsingInputFormat::ReadBufferIntoSegment::nextImpl()
 {
-    /// At least the size from which `ReadBufferFromFileDescriptor::readBig` reads directly.
-    static constexpr size_t min_read_size = 64 * 1024;
+    static constexpr size_t min_read_size = ReadBufferFromFileDescriptor::min_direct_read_size;
     static constexpr size_t max_read_size = 16 * 1024 * 1024;
 
     /// The segmentation engine has saved the data before the position (`loadAtPosition`), the new data goes right after it.
@@ -86,8 +85,9 @@ bool ParallelParsingInputFormat::ReadBufferIntoSegment::nextImpl()
     if (expected_size >= saved + 2 * min_read_size)
         read_size = std::min(expected_size - saved - min_read_size, max_read_size);
 
-    /// Reserve the capacity, so that `saveUpToPosition` does not reallocate the segment while the working buffer is in it.
-    segment->resize(saved + read_size);
+    /// Reserve the capacity (growing it geometrically), so that `saveUpToPosition` does not reallocate the segment while the
+    /// working buffer is in it.
+    segment->resizeAmortized(saved + read_size);
     segment->resize(saved);
     char * to = segment->data() + saved;
     const size_t bytes_read = in.readBig(to, read_size);
@@ -103,7 +103,7 @@ bool ParallelParsingInputFormat::segmentUnit(ProcessingUnit & unit)
     segmentator_parsing_finished = &parsing_finished;
     SCOPE_EXIT({ segmentator_parsing_finished = nullptr; });
 
-    ReadBuffer & source = read_into_segment ? static_cast<ReadBuffer &>(*read_into_segment) : *in;
+    ReadBuffer * source = in;
     if (read_into_segment)
     {
         /// A segment ends after `min_chunk_bytes`, or earlier after `max_block_size` rows.
@@ -111,19 +111,20 @@ bool ParallelParsingInputFormat::segmentUnit(ProcessingUnit & unit)
         if (segmented_rows)
         {
             expected_size = min_chunk_bytes;
-            if (max_block_size)
-                expected_size = std::min(expected_size,
-                    static_cast<size_t>(static_cast<double>(segmented_bytes) / static_cast<double>(segmented_rows) * static_cast<double>(max_block_size)));
+            const size_t bytes_per_row = segmented_bytes / segmented_rows;
+            if (max_block_size && bytes_per_row < min_chunk_bytes / max_block_size)
+                expected_size = bytes_per_row * max_block_size;
         }
         read_into_segment->startSegment(unit.segment, expected_size);
+        source = &*read_into_segment;
     }
     else
         unit.segment.resize(0);
 
-    size_t segment_start = getDataOffsetMaybeCompressed(source);
-    auto [have_more_data, currently_read_rows] = file_segmentation_engine(source, unit.segment, min_chunk_bytes, max_block_size);
+    size_t segment_start = getDataOffsetMaybeCompressed(*source);
+    auto [have_more_data, currently_read_rows] = file_segmentation_engine(*source, unit.segment, min_chunk_bytes, max_block_size);
 
-    unit.original_segment_size = getDataOffsetMaybeCompressed(source) - segment_start;
+    unit.original_segment_size = getDataOffsetMaybeCompressed(*source) - segment_start;
     segmented_bytes += unit.segment.size();
     segmented_rows += currently_read_rows;
     unit.offset = successfully_read_rows_count;

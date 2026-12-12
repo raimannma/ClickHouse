@@ -95,6 +95,9 @@ public:
 
     size_t readBigAt(char * to, size_t n, size_t offset, const std::function<bool(size_t)> &) const override;
     bool supportsReadAt() override { return use_pread; }
+
+    /// Reads what does not fit into the internal buffer directly into `to`, without copying it through the buffer.
+    [[nodiscard]] size_t readBig(char * to, size_t n) override;
 };
 
 

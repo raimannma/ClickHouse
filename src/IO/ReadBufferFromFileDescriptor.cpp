@@ -616,4 +616,56 @@ size_t ReadBufferFromFileDescriptor::readBigAt(char * to, size_t n, size_t offse
     return readImpl(to, n, n, offset);
 }
 
+size_t ReadBufferFromFileDescriptor::readBig(char * to, size_t n)
+{
+    size_t bytes_copied = 0;
+    while (bytes_copied < n)
+    {
+        if (hasPendingData())
+        {
+            size_t bytes_to_copy = std::min(available(), n - bytes_copied);
+            ::memcpy(to + bytes_copied, pos, bytes_to_copy);
+            pos += bytes_to_copy;
+            bytes_copied += bytes_to_copy;
+            continue;
+        }
+
+        /// Small reads, and O_DIRECT with its aligned buffer, go through the internal buffer, as `read` does.
+        /// From 64 KiB on, a system call per read costs less than copying the data once more.
+        static constexpr size_t min_direct_read_size = 64 * 1024;
+        if (n - bytes_copied < std::min(internal_buffer.size(), min_direct_read_size) || required_alignment > 1
+            || nextimpl_working_buffer_offset)
+        {
+            if (!next())
+                break;
+            continue;
+        }
+
+        chassert(!isCanceled(), "ReadBuffer is canceled. Can't read from it.");
+        /// As `next` does.
+        bytes += offset();
+        /// The working buffer no longer ends at `file_offset_of_buffer_end`, so `seek` must not use it.
+        resetWorkingBuffer();
+
+        size_t bytes_read = 0;
+        try
+        {
+            bytes_read = readImpl(to + bytes_copied, 1, n - bytes_copied, file_offset_of_buffer_end);
+        }
+        catch (...)
+        {
+            /// As `next` does.
+            cancel();
+            throw;
+        }
+
+        if (!bytes_read)
+            break;
+        file_offset_of_buffer_end += bytes_read;
+        bytes += bytes_read;
+        bytes_copied += bytes_read;
+    }
+    return bytes_copied;
+}
+
 }

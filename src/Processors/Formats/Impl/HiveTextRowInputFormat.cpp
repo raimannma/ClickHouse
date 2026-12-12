@@ -84,6 +84,7 @@ void registerFileSegmentationEngineHiveText(FormatFactory & factory)
                 return fileSegmentationEngineCSVImpl(in, memory, min_bytes, 0, max_rows, settings);
             };
         });
+    factory.markFileSegmentationEngineFillsSegmentFromInput("HiveText");
 }
 
 }

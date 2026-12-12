@@ -206,6 +206,10 @@ private:
         RandomAccessInputCreatorWithMetadata random_access_input_creator_with_metadata;
         OutputCreator output_creator;
         FileSegmentationEngineCreator file_segmentation_engine_creator;
+        /// The file segmentation engine fills the segment only with `loadAtPosition` and `saveUpToPosition`, and does not
+        /// skip input without saving it (as `skipWhitespaceIfAny` would), so parallel parsing may read the input directly
+        /// into the segment, and `saveUpToPosition` finds the data in place (see `ParallelParsingInputFormat`).
+        bool file_segmentation_engine_fills_segment_from_input{false};
         SchemaReaderCreator schema_reader_creator;
         ExternalSchemaReaderCreator external_schema_reader_creator;
         bool supports_parallel_formatting{false};
@@ -341,6 +345,8 @@ public:
     void registerFileSegmentationEngine(const String & name, FileSegmentationEngine file_segmentation_engine);
 
     void registerFileSegmentationEngineCreator(const String & name, FileSegmentationEngineCreator file_segmentation_engine_creator);
+    /// See `Creators::file_segmentation_engine_fills_segment_from_input`.
+    void markFileSegmentationEngineFillsSegmentFromInput(const String & name);
 
     void registerNonTrivialPrefixAndSuffixChecker(const String & name, NonTrivialPrefixAndSuffixChecker non_trivial_prefix_and_suffix_checker);
 

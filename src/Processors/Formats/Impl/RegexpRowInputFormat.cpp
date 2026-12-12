@@ -333,6 +333,7 @@ void registerFileSegmentationEngineRegexp(FormatFactory & factory);
 void registerFileSegmentationEngineRegexp(FormatFactory & factory)
 {
     factory.registerFileSegmentationEngine("Regexp", &segmentationEngine);
+    factory.markFileSegmentationEngineFillsSegmentFromInput("Regexp");
 }
 
 void registerRegexpSchemaReader(FormatFactory & factory);

@@ -1,0 +1,6 @@
+LineAsString txt: 3000 rows
+Regexp txt: 3000 rows
+TSVRaw txt: 3000 rows
+TSV tsv: 3000 rows
+CSV csv: 3000 rows
+JSONEachRow json: 3000 rows

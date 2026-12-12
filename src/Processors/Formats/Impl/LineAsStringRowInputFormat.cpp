@@ -207,6 +207,7 @@ void registerFileSegmentationEngineLineAsString(FormatFactory & factory);
 void registerFileSegmentationEngineLineAsString(FormatFactory & factory)
 {
     factory.registerFileSegmentationEngine("LineAsString", &segmentationEngine);
+    factory.markFileSegmentationEngineFillsSegmentFromInput("LineAsString");
 }
 
 

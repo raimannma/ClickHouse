@@ -729,7 +729,8 @@ InputFormatPtr FormatFactory::getInputImpl(
             max_parsing_threads,
             settings[Setting::min_chunk_bytes_for_parallel_parsing],
             max_block_size,
-            context->getApplicationType() == Context::ApplicationType::SERVER};
+            context->getApplicationType() == Context::ApplicationType::SERVER,
+            creators.file_segmentation_engine_fills_segment_from_input};
 
         format = std::make_shared<ParallelParsingInputFormat>(params);
         /// Forwarded to every per-segment parser.
@@ -1272,6 +1273,11 @@ void FormatFactory::registerFileSegmentationEngineCreator(const String & name, F
     if (target)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: File segmentation engine creator {} is already registered", name);
     target = std::move(file_segmentation_engine_creator);
+}
+
+void FormatFactory::markFileSegmentationEngineFillsSegmentFromInput(const String & name)
+{
+    getOrCreateCreators(name).file_segmentation_engine_fills_segment_from_input = true;
 }
 
 void FormatFactory::registerSchemaReader(const String & name, SchemaReaderCreator schema_reader_creator)

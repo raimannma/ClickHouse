@@ -1,4 +1,5 @@
 #include <Processors/Formats/Impl/ParallelParsingInputFormat.h>
+#include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WithFileName.h>
 #include <Common/CurrentThread.h>
@@ -57,17 +58,74 @@ void ParallelParsingInputFormat::segmentatorThreadFunction()
     }
 }
 
+void ParallelParsingInputFormat::ReadBufferIntoSegment::startSegment(Memory<> & segment_, size_t expected_size_)
+{
+    /// The data read past the end of the previous segment begins this one.
+    const size_t carried = available();
+    segment_.resize(carried);
+    if (carried)
+        memcpy(segment_.data(), position(), carried);
+    segment_.resize(0);
+
+    /// As `next` does, so that `count` stays right.
+    bytes += offset();
+    BufferBase::set(segment_.data(), carried, 0);
+    segment = &segment_;
+    expected_size = expected_size_;
+}
+
+bool ParallelParsingInputFormat::ReadBufferIntoSegment::nextImpl()
+{
+    /// At least the size from which `ReadBufferFromFileDescriptor::readBig` reads directly.
+    static constexpr size_t min_read_size = 64 * 1024;
+    static constexpr size_t max_read_size = 16 * 1024 * 1024;
+
+    /// The segmentation engine has saved the data before the position (`loadAtPosition`), the new data goes right after it.
+    const size_t saved = segment->size();
+    size_t read_size = min_read_size;
+    if (expected_size >= saved + 2 * min_read_size)
+        read_size = std::min(expected_size - saved - min_read_size, max_read_size);
+
+    /// Reserve the capacity, so that `saveUpToPosition` does not reallocate the segment while the working buffer is in it.
+    segment->resize(saved + read_size);
+    segment->resize(saved);
+    char * to = segment->data() + saved;
+    const size_t bytes_read = in.readBig(to, read_size);
+    if (!bytes_read)
+        return false;
+
+    BufferBase::set(to, bytes_read, 0);
+    return true;
+}
+
 bool ParallelParsingInputFormat::segmentUnit(ProcessingUnit & unit)
 {
     segmentator_parsing_finished = &parsing_finished;
     SCOPE_EXIT({ segmentator_parsing_finished = nullptr; });
 
-    unit.segment.resize(0);
+    ReadBuffer & source = read_into_segment ? static_cast<ReadBuffer &>(*read_into_segment) : *in;
+    if (read_into_segment)
+    {
+        /// A segment ends after `min_chunk_bytes`, or earlier after `max_block_size` rows.
+        size_t expected_size = 0;
+        if (segmented_rows)
+        {
+            expected_size = min_chunk_bytes;
+            if (max_block_size)
+                expected_size = std::min(expected_size,
+                    static_cast<size_t>(static_cast<double>(segmented_bytes) / static_cast<double>(segmented_rows) * static_cast<double>(max_block_size)));
+        }
+        read_into_segment->startSegment(unit.segment, expected_size);
+    }
+    else
+        unit.segment.resize(0);
 
-    size_t segment_start = getDataOffsetMaybeCompressed(*in);
-    auto [have_more_data, currently_read_rows] = file_segmentation_engine(*in, unit.segment, min_chunk_bytes, max_block_size);
+    size_t segment_start = getDataOffsetMaybeCompressed(source);
+    auto [have_more_data, currently_read_rows] = file_segmentation_engine(source, unit.segment, min_chunk_bytes, max_block_size);
 
-    unit.original_segment_size = getDataOffsetMaybeCompressed(*in) - segment_start;
+    unit.original_segment_size = getDataOffsetMaybeCompressed(source) - segment_start;
+    segmented_bytes += unit.segment.size();
+    segmented_rows += currently_read_rows;
     unit.offset = successfully_read_rows_count;
     successfully_read_rows_count += currently_read_rows;
 
@@ -173,6 +231,14 @@ Chunk ParallelParsingInputFormat::read()
         }
 
         file_segmentation_engine = file_segmentation_engine_creator(format_settings);
+
+        /// Only for a regular file read with `read` or `pread`: the other buffers would copy the data anyway, and a stream
+        /// would have to wait for the reads of `ReadBufferIntoSegment` to fill up instead of passing what has arrived.
+        if (segmentation_engine_fills_segment_from_input)
+        {
+            if (auto * file = dynamic_cast<ReadBufferFromFileDescriptor *>(in); file && file->checkIfActuallySeekable())
+                read_into_segment.emplace(*in);
+        }
 
         /// Unit 0 must be parsed before any other parser starts: they need its column mapping.
         bool have_more_data = segmentUnit(processing_units[0]);

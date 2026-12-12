@@ -11,6 +11,7 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/ReadBuffer.h>
+#include <optional>
 #include <IO/SharedThreadPools.h>
 #include <Processors/Formats/IRowInputFormat.h>
 
@@ -93,6 +94,8 @@ public:
         size_t min_chunk_bytes;
         size_t max_block_size;
         bool is_server;
+        /// See `FormatFactory::Creators::file_segmentation_engine_fills_segment_from_input`.
+        bool segmentation_engine_fills_segment_from_input = false;
     };
 
     explicit ParallelParsingInputFormat(Params params)
@@ -105,6 +108,7 @@ public:
         , max_block_size(params.max_block_size)
         , last_block_missing_values(getPort().getHeader().columns())
         , is_server(params.is_server)
+        , segmentation_engine_fills_segment_from_input(params.segmentation_engine_fills_segment_from_input)
         , runner(getFormatParsingThreadPool().get(), ThreadName::PARALLEL_FORMATER_PARSER)
     {
         // One unit for each thread, including segmentator and reader, plus a
@@ -255,6 +259,34 @@ private:
     std::atomic<bool> parsing_finished{false};
 
     const bool is_server;
+
+    /// Reads the input directly into the segment that the segmentation engine fills, so that `saveUpToPosition` does
+    /// not have to copy it: the working buffer is always the part of the segment right after the data saved so far.
+    /// Only the data read past the end of a segment is copied, to the beginning of the next one, so the reads are sized
+    /// to end shortly after the expected end of the segment. Without it the segmentator thread, which is the bottleneck
+    /// of parallel parsing of a single file, copies all data twice: into the buffer of the input, and into the segments.
+    class ReadBufferIntoSegment : public ReadBuffer
+    {
+    public:
+        explicit ReadBufferIntoSegment(ReadBuffer & in_) : ReadBuffer(nullptr, 0), in(in_) {}
+
+        /// Starts filling `segment`, which is expected to get about `expected_size_` bytes (0 if unknown).
+        void startSegment(Memory<> & segment, size_t expected_size_);
+
+    private:
+        bool nextImpl() override;
+
+        ReadBuffer & in;
+        Memory<> * segment = nullptr;
+        size_t expected_size = 0;
+    };
+
+    /// Whether `read_into_segment` can be used, see `FormatFactory::Creators::file_segmentation_engine_fills_segment_from_input`.
+    const bool segmentation_engine_fills_segment_from_input;
+    std::optional<ReadBufferIntoSegment> read_into_segment;
+    /// The size of the segments cut with `read_into_segment` so far, to estimate the size of the next one.
+    size_t segmented_bytes = 0;
+    size_t segmented_rows = 0;
 
     /// Parsing threads.
     ThreadPoolCallbackRunnerLocal<void> runner;

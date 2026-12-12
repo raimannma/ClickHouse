@@ -2361,7 +2361,16 @@ void saveUpToPosition(ReadBuffer & in, Memory<> & memory, char * current)
 
     chassert(in.position() + additional_bytes <= in.buffer().end());
     memory.resizeAmortized(new_bytes);
-    memcpy(memory.data() + old_bytes, in.position(), additional_bytes);
+    /// `in` may read directly into `memory` (see `ParallelParsingInputFormat::ReadBufferIntoSegment`): then the data is
+    /// in place already, or, if some input was skipped without saving it, a bit further in the same memory.
+    char * to = memory.data() + old_bytes;
+    if (to == in.position())
+    {
+    }
+    else if (in.position() < to + additional_bytes && to < in.position() + additional_bytes)
+        memmove(to, in.position(), additional_bytes);
+    else
+        memcpy(to, in.position(), additional_bytes);
     in.position() = current;
 }
 

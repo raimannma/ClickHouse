@@ -1183,6 +1183,7 @@ void registerFileSegmentationEngineTabSeparated(FormatFactory & factory)
             {
                 return fileSegmentationEngineTabSeparatedImpl(in, memory, is_raw, min_bytes, min_rows, max_rows);
             });
+            factory.markFileSegmentationEngineFillsSegmentFromInput(format_name);
         };
 
         registerWithNamesAndTypes(is_raw ? "TSVRaw" : "TSV", register_func);
@@ -1200,6 +1201,7 @@ void registerFileSegmentationEngineTabSeparated(FormatFactory & factory)
     {
         return fileSegmentationEngineTabSeparatedImpl(in, memory, false, min_bytes, 1, max_rows);
     });
+    factory.markFileSegmentationEngineFillsSegmentFromInput("TSKV");
 }
 
 }

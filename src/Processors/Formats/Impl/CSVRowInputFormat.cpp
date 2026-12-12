@@ -919,6 +919,7 @@ void registerFileSegmentationEngineCSV(FormatFactory & factory)
                 return fileSegmentationEngineCSVImpl(in, memory, min_bytes, min_rows, max_rows, settings);
             };
         });
+        factory.markFileSegmentationEngineFillsSegmentFromInput(format_name);
     };
 
     registerWithNamesAndTypes("CSV", register_func);

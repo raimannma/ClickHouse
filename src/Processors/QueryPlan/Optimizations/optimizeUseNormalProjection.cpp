@@ -303,10 +303,9 @@ static bool doesQueryFilterImplyProjectionWhere(
 /// It would not be hard to support pre-computed expressions and filtration.
 struct NormalProjectionCandidate : public ProjectionCandidate
 {
-    /// Whether the projection's sort order satisfies an enclosing `SortingStep` (`ORDER BY`).
     bool serves_sorting_order = false;
-    /// Number of distinct `GROUP BY` keys matched by a prefix of the projection's sorting key.
     size_t agg_matched_keys = 0;
+    bool has_surviving_parent_parts = false;
 };
 
 static std::optional<ActionsDAG> makeMaterializingDAG(const Block & proj_header, const Block & main_header)
@@ -729,6 +728,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
         for (auto & candidate : candidates)
         {
+            candidate.has_surviving_parent_parts = false;
             if (!candidate.stat || candidate.parent_parts.empty())
                 continue;
 
@@ -736,47 +736,26 @@ UseProjectionsResult optimizeUseNormalProjections(
             for (const auto * part : candidate.parent_parts)
             {
                 if (auto it = parent_marks_by_part.find(part); it != parent_marks_by_part.end())
+                {
                     candidate.sum_marks += it->second;
+                    candidate.has_surviving_parent_parts = true;
+                }
             }
         }
     };
 
     size_t parent_reading_marks = parent_reading_select_result->selected_marks;
 
-    auto has_surviving_parent_parts = [&](const NormalProjectionCandidate & candidate)
+    /// `optimizeAggregationInOrder` does not support `UnionStep`, so a partially materialized
+    /// projection cannot deliver in-order aggregation.
+    auto agg_matched_keys = [&](const NormalProjectionCandidate & candidate) -> size_t
     {
-        if (candidate.parent_parts.empty())
-            return false;
-        const auto & surviving = parent_reading_select_result->parts_with_ranges;
-        return std::any_of(
-            surviving.begin(),
-            surviving.end(),
-            [&](const auto & part) { return candidate.parent_parts.contains(part.data_part.get()); });
+        return (can_use_agg_in_order && candidate.has_surviving_parent_parts) ? 0 : candidate.agg_matched_keys;
     };
 
-    auto effective_agg_matched_keys = [&](const NormalProjectionCandidate & candidate) -> size_t
+    auto improves_order = [&](const NormalProjectionCandidate & candidate)
     {
-        if (!outer_aggregating_step)
-            return 0;
-        /// `optimizeAggregationInOrder` does not support `UnionStep`, so a partially materialized
-        /// projection cannot deliver in-order aggregation.
-        if (can_use_agg_in_order && has_surviving_parent_parts(candidate))
-            return 0;
-        return candidate.agg_matched_keys;
-    };
-
-    auto improves_sort_order_over_parent = [&](const NormalProjectionCandidate & candidate)
-    {
-        if (candidate.serves_sorting_order)
-            return true;
-        if (can_use_agg_in_order && effective_agg_matched_keys(candidate) > parent_agg_matched)
-            return true;
-        return false;
-    };
-
-    auto loses_group_by_order = [&](const NormalProjectionCandidate & candidate)
-    {
-        return parent_agg_matched > effective_agg_matched_keys(candidate);
+        return candidate.serves_sorting_order || (can_use_agg_in_order && agg_matched_keys(candidate) > parent_agg_matched);
     };
 
     /// Whether phase 4 accepts a candidate against the parent estimate, see the criteria there.
@@ -786,9 +765,9 @@ UseProjectionsResult optimizeUseNormalProjections(
             return false;
 
         if (candidate.sum_marks == parent_reading_marks)
-            return parent_reading_marks == 0 || improves_sort_order_over_parent(candidate);
+            return parent_reading_marks == 0 || improves_order(candidate);
 
-        if (loses_group_by_order(candidate))
+        if (agg_matched_keys(candidate) < parent_agg_matched)
             return static_cast<double>(candidate.sum_marks)
                 <= static_cast<double>(parent_reading_marks) * group_by_order_ratio;
 
@@ -798,18 +777,15 @@ UseProjectionsResult optimizeUseNormalProjections(
     const size_t required_agg_keys = parent_agg_matched > 0 ? parent_agg_matched : 1;
 
     /// Phase 2: pick the best candidate using a transitive, declaration-order-independent rank:
-    /// 1. Candidates that beat the parent come before those that do not (unless checks are relaxed).
-    /// 2. Smaller effective mark count (discounting candidates that provide/preserve GROUP BY order).
-    /// 3. Smaller raw `sum_marks` (breaks ties cleanly even when `group_by_order_ratio == 0`).
-    /// 4. Higher sort-order match (ORDER BY match or number of matched GROUP BY keys).
+    /// (beats_parent DESC, effective_marks ASC, raw sum_marks ASC, sort/GROUP BY order rank DESC).
     auto candidate_rank = [&](const NormalProjectionCandidate & candidate)
     {
         const bool beats = relax_projection_checks || beats_parent(candidate);
-        const size_t agg_matched = effective_agg_matched_keys(candidate);
-        const double effective_marks = (group_by_cost_aware && agg_matched >= required_agg_keys)
+        const size_t matched = agg_matched_keys(candidate);
+        const double effective_marks = (group_by_cost_aware && matched >= required_agg_keys)
             ? static_cast<double>(candidate.sum_marks) * group_by_order_ratio
             : static_cast<double>(candidate.sum_marks);
-        const size_t order_rank = candidate.serves_sorting_order ? 1 : (group_by_cost_aware ? agg_matched : 0);
+        const size_t order_rank = candidate.serves_sorting_order ? 1 : (group_by_cost_aware ? matched : 0);
         return std::tuple{!beats, effective_marks, candidate.sum_marks, -static_cast<Int64>(order_rank)};
     };
 
@@ -827,25 +803,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     };
     refresh_candidate_costs();
     choose_best_candidate();
-
-    auto update_hypothetical_order_outcome = [&](bool record_forced)
-    {
-        if (!hypothetical)
-            return;
-        const auto * own = static_cast<const NormalProjectionCandidate *>(findCandidate(candidates, &hypothetical->projection));
-        if (!own || !own->stat)
-            return;
-
-        hypothetical->outcome.serves_order = own->serves_sorting_order;
-        hypothetical->outcome.serves_group_by_order = can_use_agg_in_order && effective_agg_matched_keys(*own) > parent_agg_matched;
-        hypothetical->outcome.lost_group_by_order_ratio
-            = loses_group_by_order(*own) ? std::optional(group_by_order_ratio) : std::nullopt;
-        if (record_forced)
-            hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || !beats_parent(*own));
-    };
-    /// `forced` matters only with `relax_projection_checks`, which disables the skip-index pass below,
-    /// so the primary-key-only parent estimate is the final one here.
-    update_hypothetical_order_outcome(/*record_forced=*/true);
 
     if (!best_candidate)
     {
@@ -980,7 +937,16 @@ UseProjectionsResult optimizeUseNormalProjections(
     if (hypothetical)
     {
         hypothetical->outcome.parent_marks = parent_reading_marks;
-        update_hypothetical_order_outcome(/*record_forced=*/false);
+        if (const auto * own = static_cast<const NormalProjectionCandidate *>(findCandidate(candidates, &hypothetical->projection));
+            own && own->stat)
+        {
+            const size_t matched = agg_matched_keys(*own);
+            hypothetical->outcome.serves_order = own->serves_sorting_order;
+            hypothetical->outcome.serves_group_by_order = can_use_agg_in_order && matched > parent_agg_matched;
+            hypothetical->outcome.lost_group_by_order_ratio
+                = matched < parent_agg_matched ? std::optional(group_by_order_ratio) : std::nullopt;
+            hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || !beats_parent(*own));
+        }
     }
 
     auto make_reject_message = [&](const NormalProjectionCandidate & candidate)
@@ -991,7 +957,7 @@ UseProjectionsResult optimizeUseNormalProjections(
                 candidate.projection->name,
                 candidate.sum_marks,
                 parent_reading_marks);
-        if (candidate.sum_marks == parent_reading_marks && parent_reading_marks > 0 && !improves_sort_order_over_parent(candidate))
+        if (candidate.sum_marks == parent_reading_marks && parent_reading_marks > 0 && !improves_order(candidate))
             return PreformattedMessage::create(
                 "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
                 candidate.projection->name,
@@ -1136,7 +1102,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     }
 
     /// The parent read keeps all its parts until the projection read is wired in below, so that a rejection reads them all.
-    bool has_parent_parts = has_surviving_parent_parts(*best_candidate);
+    bool has_parent_parts = best_candidate->has_surviving_parent_parts;
 
     /// Only the initiator should read the projection to avoid potential data duplication.
     const bool is_local_plan_for_initiator = reading->isParallelReplicasLocalPlanForInitiator();

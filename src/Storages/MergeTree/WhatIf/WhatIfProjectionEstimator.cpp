@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/WhatIf/WhatIfProjectionEstimator.h>
+#include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
@@ -1162,12 +1163,11 @@ void setVerdict(
     auto beats_base = [&](UInt64 marks)
     {
         const UInt64 base = base_marks(marks);
-        if (marks > base)
-            return false;
-        if (marks == base)
-            return outcome.serves_order || outcome.serves_group_by_order || aggregated;
-        return !outcome.lost_group_by_order_ratio
-            || static_cast<double>(marks) <= static_cast<double>(base) * *outcome.lost_group_by_order_ratio;
+        if (aggregated)
+            return marks <= base;
+        using namespace QueryPlanOptimizations;
+        return getNormalProjectionRejection(marks, base, outcome.serves_order || outcome.serves_group_by_order, outcome.lost_group_by_order_ratio)
+            == NormalProjectionRejection::None;
     };
     if (chosen_in == weighed && outcome.forced)
     {
@@ -1236,7 +1236,10 @@ void setVerdict(
         result.verdict = chosen_in != 0 ? "chosen" : "not chosen";
         if (projection_marks != parent_marks)
         {
-            if (chosen_in == 0 && projection_marks < parent_marks && outcome.lost_group_by_order_ratio && !beats_base(projection_marks))
+            if (chosen_in == 0
+                && QueryPlanOptimizations::getNormalProjectionRejection(
+                    projection_marks, parent_marks, outcome.serves_order || outcome.serves_group_by_order, outcome.lost_group_by_order_ratio)
+                    == QueryPlanOptimizations::NormalProjectionRejection::LosesGroupByOrder)
                 result.verdict_reason = fmt::format(
                     "{} would be read against {} from the base table, which does not offset losing the base table's GROUP BY sort order (ratio {})",
                     marks_text(projection_marks),

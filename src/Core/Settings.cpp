@@ -7357,7 +7357,7 @@ Enables using projections to filter part ranges even when projections are not se
 )", 0, \
         {"25.6", false, true, "New setting"}) \
     DECLARE(Float, optimize_projection_skip_index_ratio, 0.5, R"(
-When `use_skip_indexes_on_data_read` is enabled, the base table's skip indexes are applied at data-read time, so the mark count that a normal projection candidate is compared against is estimated by the primary key only. If the best normal projection candidate reads more than this fraction of that estimate, and the base table has skip indexes usable for the query, the skip indexes are applied to the base table during planning and the refined mark count is used for the comparison. `0` always applies them, `1` keeps the primary-key-only comparison. Aggregate projections are not affected.
+When `use_skip_indexes_on_data_read` is enabled, the base table's skip indexes are applied at data-read time, so the mark count that a normal projection candidate is compared against is estimated by the primary key only. The optimizer can apply usable skip indexes to the base table during planning if the best eligible candidate reads more than this fraction of the estimate. It can also refine the estimate when a partially materialized projection above this threshold could become eligible for a `GROUP BY` query after the base read is pruned. The optimizer uses the refined counts to compare the candidates. `0` removes the threshold, and `1` keeps the primary-key-only comparison. The setting applies to normal projections.
 
 Possible values:
 
@@ -7365,13 +7365,15 @@ Possible values:
 )", 0, \
         {"26.11", 1.0, 0.5, "New setting controlling when projection selection applies the base table's deferred skip indexes before comparing costs: the extra pass runs only if the best projection candidate reads more than this fraction of the parent's primary-key-only mark estimate. The previous value 1.0 restores the pre-existing behavior: with ratio = 1 the refinement never runs, because it could only matter for candidates that the primary-key-only comparison rejects anyway."}) \
     DECLARE(Float, optimize_projection_group_by_order_ratio, 0.25, R"(
-When a query has a `GROUP BY` clause and the base table's sorting key already matches a prefix of the `GROUP BY` keys (enabling in-order aggregation with `optimize_aggregation_in_order` or cache-local hash aggregation), a normal projection that does not preserve at least the same number of matched leading `GROUP BY` keys is only chosen if it reads at most this fraction of the base table's marks. `1` disables this protection (any projection reading fewer marks wins), `0` always keeps the base table's `GROUP BY` order unless the projection prunes all marks. Aggregate projections are not affected.
+When the base table's sorting key can serve a `GROUP BY` key prefix, a normal projection that loses part or all of that prefix must read at most this fraction of the base table's marks. An enforced read-row limit that the base read exceeds takes precedence. The settings `force_optimize_projection` and `prefer_optimize_projection` override the threshold.
+
+With `optimize_aggregation_in_order` enabled, a projection that matches more `GROUP BY` keys can also be chosen for a query without a filter or when it reads the same number of marks. Eligible normal projections are ranked by marks read, with ordering used to break ties. `1` restores projection selection based on marks and `ORDER BY`. `0` requires a projection that loses the grouping order to prune all marks. The setting applies to normal projections.
 
 Possible values:
 
 - A float in the range `[0, 1]`.
 )", 0, \
-        {"26.12", 1.0, 0.25, "New setting requiring a normal projection that loses the base table's `GROUP BY` sort order to read at most this fraction of the base table's marks. The previous value 1.0 restores the pre-existing behavior where any mark reduction beats the base table."}) \
+        {"26.12", 1.0, 0.25, "New setting for normal projection selection based on `GROUP BY` sort order. The previous value 1.0 restores selection based on marks and `ORDER BY`."}) \
     DECLARE(Bool, force_optimize_projection, false, R"(
 Enables or disables the obligatory use of [projections](/reference/engines/table-engines/mergetree-family/mergetree#projections) in `SELECT` queries, when projection optimization is enabled (see [optimize_use_projections](#optimize_use_projections) setting).
 

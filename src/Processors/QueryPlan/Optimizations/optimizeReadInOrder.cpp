@@ -2117,32 +2117,30 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
 
 bool canOptimizeAggregationInOrder(const AggregatingStep & aggregating)
 {
+    /// Overflow rows are incompatible with ordered aggregation, see `02515_projections_with_totals`.
     return !(aggregating.inOrder() && !aggregating.explicitSortingRequired())
         && !aggregating.isGroupingSets()
-        && !aggregating.getParams().overflow_row
-        && !aggregating.getParams().keys.empty();
+        && !aggregating.getParams().overflow_row;
 }
 
-size_t getMatchedAggregationKeysForInOrder(
-    const AggregatingStep & aggregating,
-    const KeyDescription & sorting_key,
-    const QueryPlan::Node & subtree_above_reading)
+AggregationOrderMatcher::AggregationOrderMatcher(const QueryPlan::Node & subtree_above_reading)
 {
-    if (!canOptimizeAggregationInOrder(aggregating) || sorting_key.column_names.empty())
-        return 0;
-
-    std::optional<ActionsDAG> dag;
-    FixedColumns fixed_columns;
     size_t limit = 0;
     buildSortingDAG(subtree_above_reading, dag, fixed_columns, limit);
 
     if (dag && !fixed_columns.empty())
         enrichFixedColumns(*dag, fixed_columns);
+}
+
+size_t AggregationOrderMatcher::countMatchedKeys(const Names & keys, const KeyDescription & sorting_key) const
+{
+    if (sorting_key.column_names.empty())
+        return 0;
 
     auto order_info = buildInputOrderFromUnorderedKeys(
         fixed_columns,
         dag,
-        aggregating.getParams().keys,
+        keys,
         sorting_key.expression->getActionsDAG(),
         sorting_key.column_names,
         sorting_key.reverse_flags);
@@ -2456,11 +2454,7 @@ void optimizeAggregationInOrder(
         aggregating->setOrderDecidedBeforeProjections();
     }
 
-    if ((aggregating->inOrder() && !aggregating->explicitSortingRequired()) || aggregating->isGroupingSets())
-        return;
-
-    /// It just does not work, see 02515_projections_with_totals
-    if (aggregating->getParams().overflow_row)
+    if (!canOptimizeAggregationInOrder(*aggregating))
         return;
 
     /// A single `uniqExact(x)` without `GROUP BY` over input sorted by `x` counts the changes of `x`.

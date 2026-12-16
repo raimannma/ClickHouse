@@ -1,8 +1,11 @@
 #pragma once
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #include <memory>
+#include <optional>
 
 namespace DB
 {
@@ -38,16 +41,20 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
     ReadFromMerge & merge,
     const QueryPlan::Node & subtree_above_reading);
 
-/// Whether `aggregating` has `GROUP BY` keys and is eligible for `optimizeAggregationInOrder`.
+/// Common eligibility for ordered aggregation and ordered `uniqExact`.
 bool canOptimizeAggregationInOrder(const AggregatingStep & aggregating);
 
-/// Returns the number of `GROUP BY` keys matched by a prefix of `sorting_key`, using the same
-/// prefix, fixed-column, and monotonicity analysis as `optimizeAggregationInOrder` (or 0 if
-/// `aggregating` is not eligible or no leading key matches).
-size_t getMatchedAggregationKeysForInOrder(
-    const AggregatingStep & aggregating,
-    const KeyDescription & sorting_key,
-    const QueryPlan::Node & subtree_above_reading);
+/// Reuses the query-side sort expressions and fixed columns for all candidate sorting keys.
+class AggregationOrderMatcher
+{
+public:
+    explicit AggregationOrderMatcher(const QueryPlan::Node & subtree_above_reading);
+    size_t countMatchedKeys(const Names & keys, const KeyDescription & sorting_key) const;
+
+private:
+    std::optional<ActionsDAG> dag;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> fixed_columns;
+};
 
 }
 

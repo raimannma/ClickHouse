@@ -106,6 +106,19 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     return {};
 }
 
+NormalProjectionRejection getNormalProjectionRejection(
+    size_t marks, size_t base_marks, bool improves_order, std::optional<double> lost_group_by_order_ratio)
+{
+    if (marks > base_marks)
+        return NormalProjectionRejection::MoreMarks;
+    if (marks == base_marks && base_marks != 0 && !improves_order)
+        return NormalProjectionRejection::EqualMarksWithoutOrder;
+    if (marks < base_marks && lost_group_by_order_ratio
+        && static_cast<double>(marks) > static_cast<double>(base_marks) * *lost_group_by_order_ratio)
+        return NormalProjectionRejection::LosesGroupByOrder;
+    return NormalProjectionRejection::None;
+}
+
 void rejectProjections(
     UnorderedMapWithMemoryTracking<String, String> & reject_reasons,
     const VectorWithMemoryTracking<const ProjectionDescription *> & projections,

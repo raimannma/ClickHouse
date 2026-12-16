@@ -421,10 +421,19 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (sort->getType() == SortingStep::Type::Full)
             outer_sorting_step = sort;
 
+    ContextPtr context = reading->getContext();
+    const auto group_by_order_ratio = static_cast<double>(context->getSettingsRef()[Setting::optimize_projection_group_by_order_ratio]);
+    if (group_by_order_ratio < 0 || group_by_order_ratio > 1)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Setting optimize_projection_group_by_order_ratio should be >= 0 and <= 1 ({})",
+            group_by_order_ratio);
+
     const AggregatingStep * outer_aggregating_step = nullptr;
-    if (auto * agg = typeid_cast<AggregatingStep *>(iter->node->step.get()))
-        if (canOptimizeAggregationInOrder(*agg))
-            outer_aggregating_step = agg;
+    if (group_by_order_ratio != 1)
+        if (auto * agg = typeid_cast<AggregatingStep *>(iter->node->step.get()))
+            if (!agg->getParams().keys.empty() && canOptimizeAggregationInOrder(*agg))
+                outer_aggregating_step = agg;
 
     /// Mirrors the gating of `optimizeAggregationInOrder(..., /*before_projections=*/false)` in `optimizeTree.cpp`.
     const bool can_use_agg_in_order = outer_aggregating_step
@@ -433,7 +442,6 @@ UseProjectionsResult optimizeUseNormalProjections(
         && !outer_aggregating_step->isOrderDecidedBeforeProjections()
         && !(reading->isParallelReadingFromReplicas() && outer_aggregating_step->getParams().only_merge);
 
-    ContextPtr context = reading->getContext();
     const auto all_normal_projections = normal_projections;
     filterProjectionCandidates(normal_projections, context->getSettingsRef()[Setting::preferred_optimize_projection_name].value);
     rejectProjections(result.projection_reject_reasons, all_normal_projections, normal_projections, "the setting preferred_optimize_projection_name names another projection");
@@ -491,6 +499,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     ///     3. Providing data already in the order required by an outer GROUP BY (aggregation-in-order).
     const bool has_filter = query.dag && query.filter_node;
     const bool can_use_sort_order = (outer_sorting_step && optimization_settings.read_in_order) || can_use_agg_in_order;
+    const bool needs_group_by_order = !relax_projection_checks && !has_filter && can_use_agg_in_order;
     const bool helps_nothing = !has_filter && !can_use_sort_order;
     if (hypothetical)
         hypothetical->outcome.nothing_to_serve = helps_nothing;
@@ -551,9 +560,14 @@ UseProjectionsResult optimizeUseNormalProjections(
     };
 
     const auto & subtree_above_reading = *iter->node->children[iter->next_child - 1];
-    const size_t parent_agg_matched = outer_aggregating_step
-        ? getMatchedAggregationKeysForInOrder(*outer_aggregating_step, metadata->getSortingKey(), subtree_above_reading)
-        : 0;
+    std::optional<AggregationOrderMatcher> aggregation_order_matcher;
+    if (outer_aggregating_step)
+        aggregation_order_matcher.emplace(subtree_above_reading);
+    auto count_matched_keys = [&](const KeyDescription & key)
+    {
+        return aggregation_order_matcher ? aggregation_order_matcher->countMatchedKeys(outer_aggregating_step->getParams().keys, key) : 0;
+    };
+    const size_t parent_agg_matched = count_matched_keys(metadata->getSortingKey());
     const bool group_by_cost_aware = outer_aggregating_step && (can_use_agg_in_order || parent_agg_matched > 0);
 
     bool optimize_use_projection_filtering = context->getSettingsRef()[Setting::optimize_use_projection_filtering];
@@ -602,13 +616,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     if (ratio < 0 || ratio > 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting optimize_projection_skip_index_ratio should be >= 0 and <= 1 ({})", ratio);
 
-    auto group_by_order_ratio = static_cast<double>(context->getSettingsRef()[Setting::optimize_projection_group_by_order_ratio]);
-    if (group_by_order_ratio < 0 || group_by_order_ratio > 1)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Setting optimize_projection_group_by_order_ratio should be >= 0 and <= 1 ({})",
-            group_by_order_ratio);
-
     /// Phase 1: analyze every viable projection candidate. We do not yet compare any candidate
     /// against the base-table read cost; that comparison is deferred until after the best candidate
     /// is chosen so the (potentially expensive) skip-index refinement of the parent runs at most
@@ -654,6 +661,15 @@ UseProjectionsResult optimizeUseNormalProjections(
                     context);
             }
 
+            continue;
+        }
+
+        const size_t matched_keys = group_by_cost_aware ? count_matched_keys(projection->metadata->getSortingKey()) : 0;
+        if (needs_group_by_order && matched_keys <= parent_agg_matched)
+        {
+            result.projection_reject_reasons.try_emplace(projection->name, "the projection does not improve the GROUP BY sort order");
+            if (hypothetical && projection == &hypothetical->projection)
+                hypothetical->outcome.rejected_for_query = true;
             continue;
         }
 
@@ -706,9 +722,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         candidate.stat = &stat;
         candidate.serves_sorting_order = outer_sorting_step && optimization_settings.read_in_order
             && getInputOrderIfReadInOrderIsUseful(*outer_sorting_step, projection->metadata->getSortingKey(), subtree_above_reading) != nullptr;
-        candidate.agg_matched_keys = group_by_cost_aware
-            ? getMatchedAggregationKeysForInOrder(*outer_aggregating_step, projection->metadata->getSortingKey(), subtree_above_reading)
-            : 0;
+        candidate.agg_matched_keys = matched_keys;
 
         LOG_DEBUG(logger, "Projection {} analyzed: {} marks, projection condition {}",
             candidate.projection->name, candidate.sum_marks, stat.condition);
@@ -758,35 +772,29 @@ UseProjectionsResult optimizeUseNormalProjections(
         return candidate.serves_sorting_order || (can_use_agg_in_order && agg_matched_keys(candidate) > parent_agg_matched);
     };
 
-    /// Whether phase 4 accepts a candidate against the parent estimate, see the criteria there.
-    auto beats_parent = [&](const NormalProjectionCandidate & candidate)
+    auto lost_group_by_order_ratio = [&](const NormalProjectionCandidate & candidate) -> std::optional<double>
     {
-        if (candidate.sum_marks > parent_reading_marks)
-            return false;
-
-        if (candidate.sum_marks == parent_reading_marks)
-            return parent_reading_marks == 0 || improves_order(candidate);
-
-        if (agg_matched_keys(candidate) < parent_agg_matched)
-            return static_cast<double>(candidate.sum_marks)
-                <= static_cast<double>(parent_reading_marks) * group_by_order_ratio;
-
-        return true;
+        /// Preserve a cheaper read when the base estimate exceeds a throwing row limit.
+        if (parent_reading_select_result->isUsable() && agg_matched_keys(candidate) < parent_agg_matched)
+            return group_by_order_ratio;
+        return std::nullopt;
     };
 
-    const size_t required_agg_keys = parent_agg_matched > 0 ? parent_agg_matched : 1;
+    auto rejection = [&](const NormalProjectionCandidate & candidate)
+    {
+        if (needs_group_by_order && !improves_order(candidate))
+            return NormalProjectionRejection::DoesNotImproveGroupByOrder;
+        return getNormalProjectionRejection(
+            candidate.sum_marks, parent_reading_marks, improves_order(candidate), lost_group_by_order_ratio(candidate));
+    };
 
-    /// Phase 2: pick the best candidate using a transitive, declaration-order-independent rank:
-    /// (beats_parent DESC, effective_marks ASC, raw sum_marks ASC, sort/GROUP BY order rank DESC).
+    /// Phase 2: rank eligible candidates by marks read, using sorting order as a tie-breaker.
     auto candidate_rank = [&](const NormalProjectionCandidate & candidate)
     {
-        const bool beats = relax_projection_checks || beats_parent(candidate);
-        const size_t matched = agg_matched_keys(candidate);
-        const double effective_marks = (group_by_cost_aware && matched >= required_agg_keys)
-            ? static_cast<double>(candidate.sum_marks) * group_by_order_ratio
-            : static_cast<double>(candidate.sum_marks);
-        const size_t order_rank = candidate.serves_sorting_order ? 1 : (group_by_cost_aware ? matched : 0);
-        return std::tuple{!beats, effective_marks, candidate.sum_marks, -static_cast<Int64>(order_rank)};
+        const bool rejected = !relax_projection_checks && rejection(candidate) != NormalProjectionRejection::None;
+        const size_t order_rank = candidate.serves_sorting_order ? 1 : agg_matched_keys(candidate);
+        const std::string_view name = group_by_cost_aware ? std::string_view(candidate.projection->name) : std::string_view{};
+        return std::tuple{rejected, candidate.sum_marks, -static_cast<Int64>(order_rank), name};
     };
 
     auto choose_best_candidate = [&]
@@ -824,11 +832,8 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// can win against the primary-key-only estimate because of its sort order or its granularity
     /// even when its own primary key does not help with the filter.
     ///
-    /// The pass can only lower the parent estimate, so it is pointless for a candidate that the
-    /// primary-key-only estimate already rejects: it would only cost the index analysis at planning
-    /// time and a second evaluation of the skip indexes at data-read time. In particular, with
-    /// `optimize_projection_skip_index_ratio = 1` (the value `compatibility` with versions before 26.10
-    /// sets) the pass never runs and the decision is the primary-key-only comparison.
+    /// Pruning can also make a rejected partial projection eligible by dropping the parts it reads
+    /// from the base table. This lowers its mark ratio and can remove a `UnionStep` that blocks in-order aggregation.
     ///
     /// The setting `use_skip_indexes_on_data_read` alone does not mean the parent deferred its skip
     /// indexes: `supportsSkipIndexesOnDataRead` turns the deferral off for JOINs, `max_rows_to_read`
@@ -836,7 +841,17 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// the parent analysis has already applied the skip indexes. Check the flag the analysis recorded,
     /// so that such reads do not run the skip indexes a second time.
     const double refine_above = static_cast<double>(parent_reading_marks) * ratio;
-    const bool refine = beats_parent(*best_candidate) && static_cast<double>(best_candidate->sum_marks) > refine_above;
+    const bool refine = (rejection(*best_candidate) == NormalProjectionRejection::None
+        && static_cast<double>(best_candidate->sum_marks) > refine_above)
+        || (group_by_cost_aware && std::ranges::any_of(candidates, [&](const auto & candidate)
+        {
+            if (!candidate.stat || !candidate.has_surviving_parent_parts || static_cast<double>(candidate.sum_marks) <= refine_above)
+                return false;
+            const auto reason = rejection(candidate);
+            return reason == NormalProjectionRejection::LosesGroupByOrder
+                || (reason == NormalProjectionRejection::EqualMarksWithoutOrder
+                    && can_use_agg_in_order && candidate.agg_matched_keys > parent_agg_matched);
+        }));
     /// `EXPLAIN WHATIF` also weighs the other mark counts that its projection can have, so it needs the refined estimate always
     if (!relax_projection_checks
         && (refine || hypothetical)
@@ -943,21 +958,26 @@ UseProjectionsResult optimizeUseNormalProjections(
             const size_t matched = agg_matched_keys(*own);
             hypothetical->outcome.serves_order = own->serves_sorting_order;
             hypothetical->outcome.serves_group_by_order = can_use_agg_in_order && matched > parent_agg_matched;
-            hypothetical->outcome.lost_group_by_order_ratio
-                = matched < parent_agg_matched ? std::optional(group_by_order_ratio) : std::nullopt;
-            hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || !beats_parent(*own));
+            hypothetical->outcome.lost_group_by_order_ratio = lost_group_by_order_ratio(*own);
+            hypothetical->outcome.forced = relax_projection_checks && (helps_nothing
+                || (!has_filter && can_use_agg_in_order && !hypothetical->outcome.serves_group_by_order)
+                || rejection(*own) != NormalProjectionRejection::None);
         }
     }
 
     auto make_reject_message = [&](const NormalProjectionCandidate & candidate)
     {
-        if (candidate.sum_marks > parent_reading_marks)
+        const auto reason = rejection(candidate);
+        if (reason == NormalProjectionRejection::DoesNotImproveGroupByOrder)
+            return PreformattedMessage::create(
+                "Projection {} does not improve the GROUP BY sort order on the selected parts", candidate.projection->name);
+        if (reason == NormalProjectionRejection::MoreMarks)
             return PreformattedMessage::create(
                 "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
                 candidate.projection->name,
                 candidate.sum_marks,
                 parent_reading_marks);
-        if (candidate.sum_marks == parent_reading_marks && parent_reading_marks > 0 && !improves_order(candidate))
+        if (reason == NormalProjectionRejection::EqualMarksWithoutOrder)
             return PreformattedMessage::create(
                 "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
                 candidate.projection->name,
@@ -973,7 +993,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     /// Phase 4: apply the rejection criteria with the (possibly refined) parent mark count.
     bool best_rejected = false;
-    if (!relax_projection_checks && !beats_parent(*best_candidate))
+    if (!relax_projection_checks && rejection(*best_candidate) != NormalProjectionRejection::None)
     {
         auto message = make_reject_message(*best_candidate);
         best_candidate->stat->description = message.text;
@@ -983,7 +1003,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     }
 
     /// Update stat descriptions for the remaining candidates so EXPLAIN PROJECTIONS = 1 has full info.
-    /// When the best candidate is rejected, every other analyzed candidate also failed `beats_parent`.
     for (const auto & candidate : candidates)
     {
         if (&candidate == best_candidate)
@@ -991,15 +1010,14 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (!candidate.stat || !candidate.stat->description.empty())
             continue;
 
-        auto message = best_rejected
+        auto message = (!relax_projection_checks && rejection(candidate) != NormalProjectionRejection::None)
             ? make_reject_message(candidate)
-            : (candidate.sum_marks < best_candidate->sum_marks
+            : (candidate.sum_marks == best_candidate->sum_marks
                 ? PreformattedMessage::create(
-                    "Projection {} is usable and requires reading {} marks, but loses GROUP BY sort order compared to projection {} with {} marks",
+                    "Projection {} is usable and requires reading the same {} marks as the selected projection {}",
                     candidate.projection->name,
                     candidate.sum_marks,
-                    best_candidate->projection->name,
-                    best_candidate->sum_marks)
+                    best_candidate->projection->name)
                 : PreformattedMessage::create(
                     "Projection {} is usable but requires reading {} marks, which is less efficient than projection {} with {} marks",
                     candidate.projection->name,

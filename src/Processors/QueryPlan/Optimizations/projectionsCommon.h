@@ -27,6 +27,18 @@ namespace DB::QueryPlanOptimizations
 /// Common checks that projection can be used for this step.
 std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTree * reading);
 
+enum class NormalProjectionRejection : uint8_t
+{
+    None,
+    MoreMarks,
+    EqualMarksWithoutOrder,
+    LosesGroupByOrder,
+    DoesNotImproveGroupByOrder,
+};
+
+NormalProjectionRejection getNormalProjectionRejection(
+    size_t marks, size_t base_marks, bool improves_order, std::optional<double> lost_group_by_order_ratio);
+
 /// Keeps only the projection named `preferred_name` when it is in the list, otherwise leaves the list as is.
 void filterProjectionCandidates(VectorWithMemoryTracking<const ProjectionDescription *> & projections, const String & preferred_name);
 

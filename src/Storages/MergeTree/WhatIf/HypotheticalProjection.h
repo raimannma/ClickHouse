@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Processors/QueryPlan/Optimizations/GroupByProjectionCost.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -37,9 +38,8 @@ struct HypotheticalProjection
         bool serves_order = false;
         /// the projection order serves the GROUP BY of the query strictly better than the base table
         bool serves_group_by_order = false;
-        /// set when the projection loses the base table's GROUP BY sort order: it must read at most
-        /// this fraction of the base table's marks to beat it
-        std::optional<double> lost_group_by_order_ratio;
+        /// estimated change in read and aggregation work when the plans use different grouping orders
+        std::optional<QueryPlanOptimizations::GroupByProjectionCost> group_by_cost;
         /// the query has no filter and no ORDER BY/GROUP BY that a projection can serve
         bool nothing_to_serve = false;
         /// the optimizer rejects every projection for this query, whatever the parts

@@ -1158,15 +1158,14 @@ void setVerdict(
             return parent_marks;
         return marks > deferred->above ? deferred->marks_after : deferred->marks_before;
     };
-    /// the rule against the base table: fewer marks (subject to the GROUP BY sort-order ratio when losing
-    /// the base table's GROUP BY order), or the same marks and a served ORDER BY / GROUP BY or aggregated rows
+    /// Use the optimizer's read and aggregation cost to compare the range of possible mark counts.
     auto beats_base = [&](UInt64 marks)
     {
         const UInt64 base = base_marks(marks);
         if (aggregated)
             return marks <= base;
         using namespace QueryPlanOptimizations;
-        return getNormalProjectionRejection(marks, base, outcome.serves_order || outcome.serves_group_by_order, outcome.lost_group_by_order_ratio)
+        return getNormalProjectionRejection(marks, base, outcome.serves_order, outcome.group_by_cost)
             == NormalProjectionRejection::None;
     };
     if (chosen_in == weighed && outcome.forced)
@@ -1176,9 +1175,9 @@ void setVerdict(
             cost = "the query has no filter or ORDER BY for the projection to help with";
         else if (projection_marks > parent_marks)
             cost = fmt::format("the projection reads {} instead of {} from the base table", marks_text(projection_marks), parent_marks);
-        else if (projection_marks < parent_marks && outcome.lost_group_by_order_ratio)
+        else if (outcome.group_by_cost && outcome.group_by_cost->difference(projection_marks, parent_marks) >= 0)
             cost = fmt::format(
-                "the projection reads {} against {} from the base table and loses the base table's GROUP BY sort order",
+                "the projection reads {} against {} from the base table and does not reduce the estimated read and GROUP BY work",
                 marks_text(projection_marks),
                 parent_marks);
         else if (projection_marks == parent_marks && !outcome.serves_order && !outcome.serves_group_by_order && !aggregated)
@@ -1234,19 +1233,14 @@ void setVerdict(
     else
     {
         result.verdict = chosen_in != 0 ? "chosen" : "not chosen";
-        if (projection_marks != parent_marks)
+        if (chosen_in == 0 && outcome.group_by_cost
+            && outcome.group_by_cost->difference(projection_marks, parent_marks) >= 0)
+            result.verdict_reason = fmt::format(
+                "{} would be read against {} from the base table, with no reduction in estimated read and GROUP BY work",
+                marks_text(projection_marks), parent_marks);
+        else if (projection_marks != parent_marks)
         {
-            if (chosen_in == 0
-                && QueryPlanOptimizations::getNormalProjectionRejection(
-                    projection_marks, parent_marks, outcome.serves_order || outcome.serves_group_by_order, outcome.lost_group_by_order_ratio)
-                    == QueryPlanOptimizations::NormalProjectionRejection::LosesGroupByOrder)
-                result.verdict_reason = fmt::format(
-                    "{} would be read against {} from the base table, which does not offset losing the base table's GROUP BY sort order (ratio {})",
-                    marks_text(projection_marks),
-                    parent_marks,
-                    *outcome.lost_group_by_order_ratio);
-            else if (chosen_in == 0 && projection_marks < parent_marks)
-                /// another projection beats this one
+            if (chosen_in == 0 && projection_marks < parent_marks)
                 result.verdict_reason = outcome.reason;
             else
                 result.verdict_reason

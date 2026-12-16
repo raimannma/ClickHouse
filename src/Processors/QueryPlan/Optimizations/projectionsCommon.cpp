@@ -106,16 +106,20 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     return {};
 }
 
+double GroupByProjectionCost::difference(size_t marks, size_t base_marks) const
+{
+    return work_per_mark * static_cast<double>(marks) - base_work_per_mark * static_cast<double>(base_marks);
+}
+
 NormalProjectionRejection getNormalProjectionRejection(
-    size_t marks, size_t base_marks, bool improves_order, std::optional<double> lost_group_by_order_ratio)
+    size_t marks, size_t base_marks, bool serves_order, const std::optional<GroupByProjectionCost> & group_by_cost)
 {
     if (marks > base_marks)
         return NormalProjectionRejection::MoreMarks;
-    if (marks == base_marks && base_marks != 0 && !improves_order)
+    if (group_by_cost && group_by_cost->difference(marks, base_marks) >= 0)
+        return NormalProjectionRejection::GroupByCost;
+    if (marks == base_marks && base_marks != 0 && !serves_order && !group_by_cost)
         return NormalProjectionRejection::EqualMarksWithoutOrder;
-    if (marks < base_marks && lost_group_by_order_ratio
-        && static_cast<double>(marks) > static_cast<double>(base_marks) * *lost_group_by_order_ratio)
-        return NormalProjectionRejection::LosesGroupByOrder;
     return NormalProjectionRejection::None;
 }
 

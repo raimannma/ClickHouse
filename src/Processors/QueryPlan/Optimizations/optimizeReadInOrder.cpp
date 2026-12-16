@@ -2148,6 +2148,16 @@ size_t AggregationOrderMatcher::countMatchedKeys(const Names & keys, const KeyDe
     return order_info.input_order ? order_info.sort_description.size() : 0;
 }
 
+std::string_view AggregationOrderMatcher::getInputColumnName(const String & key) const
+{
+    if (!dag)
+        return key;
+    auto * node = dag->tryFindInOutputs(key);
+    while (node && node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return node && node->type == ActionsDAG::ActionType::INPUT ? std::string_view(node->result_name) : std::string_view{};
+}
+
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     if (node.children.size() != 1)

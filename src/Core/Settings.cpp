@@ -5579,7 +5579,7 @@ It also applies to a single `uniqExact` (or `count(DISTINCT)`) without `GROUP BY
 
 With several threads, the read of one part, or of parts whose ranges of the sorting key do not overlap, can be split into ranges of the leading primary key columns that are `GROUP BY` keys. Every range is then aggregated by its own thread, without a final merge.
 
-Projections are chosen before the order of aggregation. A normal [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) whose sorting key matches the `GROUP BY` keys can be chosen to enable aggregation in order even without a selective filter. Conversely, when the base table is already sorted by the `GROUP BY` keys (or by a longer prefix of them than a projection), a projection that loses that ordering is only chosen if it reduces the number of granules to read to at most `optimize_projection_group_by_order_ratio` of the base table's granules; otherwise the base table is kept to preserve in-order or cache-local aggregation.
+For a single unsigned integer grouping key, normal projection selection can compare the estimated cost of reading and aggregating in order with the cost of a hash aggregation. The estimate uses the selected rows and the primary-index key ranges.
 
 Possible values:
 
@@ -7364,16 +7364,6 @@ Possible values:
 - A float in the range `[0, 1]`.
 )", 0, \
         {"26.11", 1.0, 0.5, "New setting controlling when projection selection applies the base table's deferred skip indexes before comparing costs: the extra pass runs only if the best projection candidate reads more than this fraction of the parent's primary-key-only mark estimate. The previous value 1.0 restores the pre-existing behavior: with ratio = 1 the refinement never runs, because it could only matter for candidates that the primary-key-only comparison rejects anyway."}) \
-    DECLARE(Float, optimize_projection_group_by_order_ratio, 0.25, R"(
-When the base table's sorting key can serve a `GROUP BY` key prefix, a normal projection that loses part or all of that prefix must read at most this fraction of the base table's marks. An enforced read-row limit that the base read exceeds takes precedence. The settings `force_optimize_projection` and `prefer_optimize_projection` override the threshold.
-
-With `optimize_aggregation_in_order` enabled, a projection that matches more `GROUP BY` keys can also be chosen for a query without a filter or when it reads the same number of marks. Eligible normal projections are ranked by marks read, with ordering used to break ties. `1` restores projection selection based on marks and `ORDER BY`. `0` requires a projection that loses the grouping order to prune all marks. The setting applies to normal projections.
-
-Possible values:
-
-- A float in the range `[0, 1]`.
-)", 0, \
-        {"26.12", 1.0, 0.25, "New setting for normal projection selection based on `GROUP BY` sort order. The previous value 1.0 restores selection based on marks and `ORDER BY`."}) \
     DECLARE(Bool, force_optimize_projection, false, R"(
 Enables or disables the obligatory use of [projections](/reference/engines/table-engines/mergetree-family/mergetree#projections) in `SELECT` queries, when projection optimization is enabled (see [optimize_use_projections](#optimize_use_projections) setting).
 

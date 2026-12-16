@@ -50,6 +50,7 @@ class AggregationOrderMatcher
 public:
     explicit AggregationOrderMatcher(const QueryPlan::Node & subtree_above_reading);
     size_t countMatchedKeys(const Names & keys, const KeyDescription & sorting_key) const;
+    std::string_view getInputColumnName(const String & key) const;
 
 private:
     std::optional<ActionsDAG> dag;

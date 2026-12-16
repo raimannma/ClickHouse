@@ -10,5 +10,5 @@
 2	58
 1
 1
-verdict: not chosen
-reason: 20 marks would be read against 30 from the base table, which does not offset losing the base table\'s GROUP BY sort order (ratio 0.25)
+verdict: chosen
+reason: 20 marks would be read instead of 30 from the base table

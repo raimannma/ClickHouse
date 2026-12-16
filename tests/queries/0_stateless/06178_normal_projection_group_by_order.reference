@@ -1,38 +1,6 @@
--- 1a. Projection helps GROUP BY (no filter / equal marks) iff optimize_aggregation_in_order = 1
+0
 1
 1
 0
 1
 0
--- 1b. Base-table GROUP BY protection above ratio (both aio=1 and aio=0), vs selective below ratio
-0
-1
-0
-1
-1
--- 1c. Ratio overrides (1.0, 0.0), force_optimize_projection, and range validation
-1
-1
-0
--- 1d. Multi-candidate ranking: p_ky preserves GROUP BY k and beats both base table and p_y
-1
-1
--- 2. Partially materialized projection skipped; once materialized, (a, b) beats base (a, v) iff aio=1
-0
-1
-0
--- 3. EXPLAIN WHATIF verdicts for GROUP BY protection and GROUP BY order benefit
-status: applicable
-verdict: not chosen
-reason: 80 marks would be read against 100 from the base table, which does not offset losing the base table\'s GROUP BY sort order (ratio 0.25)
-status: applicable
-verdict: chosen
-reason: 10 marks would be read instead of 100 from the base table
-status: applicable
-verdict: chosen (forced)
-reason: `prefer_optimize_projection = 1` overrides the cost; the projection reads 80 marks against 100 from the base table and loses the base table\'s GROUP BY sort order
-status: applicable
-verdict: chosen
-reason: the same 100 marks would be read, and the projection order serves the GROUP BY
-status: not_applicable
-reason: the query has neither a filter nor an ORDER BY or GROUP BY a projection could serve

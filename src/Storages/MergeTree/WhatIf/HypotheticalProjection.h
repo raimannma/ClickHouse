@@ -35,7 +35,13 @@ struct HypotheticalProjection
         bool forced = false;
         /// the projection order serves the ORDER BY of the query
         bool serves_order = false;
-        /// the query has no filter and no ORDER BY that a projection can serve
+        /// the projection order serves the GROUP BY of the query strictly better than the base table
+        bool serves_group_by_order = false;
+        /// the projection loses the base table's GROUP BY sort order, so it must read at most
+        /// `group_by_order_ratio` of the base table's marks to beat it
+        bool loses_group_by_order = false;
+        double group_by_order_ratio = 1.0;
+        /// the query has no filter and no ORDER BY/GROUP BY that a projection can serve
         bool nothing_to_serve = false;
         /// the optimizer rejects every projection for this query, whatever the parts
         bool rejected_for_query = false;

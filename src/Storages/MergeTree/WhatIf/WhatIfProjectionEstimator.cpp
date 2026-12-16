@@ -1157,11 +1157,18 @@ void setVerdict(
             return parent_marks;
         return marks > deferred->above ? deferred->marks_after : deferred->marks_before;
     };
-    /// the rule against the base table: fewer marks, or the same marks and a served ORDER BY or aggregated rows
+    /// the rule against the base table: fewer marks (subject to the GROUP BY sort-order ratio when losing
+    /// the base table's GROUP BY order), or the same marks and a served ORDER BY / GROUP BY or aggregated rows
     auto beats_base = [&](UInt64 marks)
     {
         const UInt64 base = base_marks(marks);
-        return marks < base || (marks == base && (outcome.serves_order || aggregated));
+        if (marks > base)
+            return false;
+        if (marks == base)
+            return outcome.serves_order || outcome.serves_group_by_order || aggregated;
+        if (outcome.loses_group_by_order)
+            return static_cast<double>(marks) <= static_cast<double>(base) * outcome.group_by_order_ratio;
+        return true;
     };
     if (chosen_in == weighed && outcome.forced)
     {
@@ -1170,7 +1177,12 @@ void setVerdict(
             cost = "the query has no filter or ORDER BY for the projection to help with";
         else if (projection_marks > parent_marks)
             cost = fmt::format("the projection reads {} instead of {} from the base table", marks_text(projection_marks), parent_marks);
-        else if (projection_marks == parent_marks && !outcome.serves_order && !aggregated)
+        else if (projection_marks < parent_marks && outcome.loses_group_by_order)
+            cost = fmt::format(
+                "the projection reads {} against {} from the base table and loses the base table's GROUP BY sort order",
+                marks_text(projection_marks),
+                parent_marks);
+        else if (projection_marks == parent_marks && !outcome.serves_order && !outcome.serves_group_by_order && !aggregated)
             cost = fmt::format("the projection reads the same {} as the base table and serves no ORDER BY", marks_text(projection_marks));
         else
             cost = fmt::format("the projection reads {} against {} from the base table", marks_text(projection_marks), parent_marks);
@@ -1224,18 +1236,32 @@ void setVerdict(
     {
         result.verdict = chosen_in != 0 ? "chosen" : "not chosen";
         if (projection_marks != parent_marks)
-            result.verdict_reason
-                = fmt::format("{} would be read instead of {} from the base table", marks_text(projection_marks), parent_marks);
+        {
+            if (chosen_in == 0 && projection_marks < parent_marks && outcome.loses_group_by_order
+                && static_cast<double>(projection_marks) > static_cast<double>(parent_marks) * outcome.group_by_order_ratio)
+                result.verdict_reason = fmt::format(
+                    "{} would be read against {} from the base table, which does not offset losing the base table's GROUP BY sort order (ratio {})",
+                    marks_text(projection_marks),
+                    parent_marks,
+                    outcome.group_by_order_ratio);
+            else if (chosen_in == 0 && projection_marks < parent_marks)
+                /// another projection beats this one
+                result.verdict_reason = outcome.reason;
+            else
+                result.verdict_reason
+                    = fmt::format("{} would be read instead of {} from the base table", marks_text(projection_marks), parent_marks);
+        }
         else if (aggregated)
             result.verdict_reason = fmt::format("the same {} would be read, of aggregated rows", marks_text(projection_marks));
+        else if (outcome.serves_group_by_order)
+            result.verdict_reason = fmt::format(
+                "the same {} would be read, and the projection order serves the GROUP BY",
+                marks_text(projection_marks));
         else
             result.verdict_reason = fmt::format(
                 "the same {} would be read, and the projection order {}",
                 marks_text(projection_marks),
                 outcome.serves_order ? "serves the ORDER BY" : "serves no ORDER BY");
-        /// another projection beats this one
-        if (chosen_in == 0 && projection_marks < parent_marks)
-            result.verdict_reason = outcome.reason;
     }
 }
 

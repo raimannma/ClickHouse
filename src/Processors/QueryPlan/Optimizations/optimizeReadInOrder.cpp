@@ -2115,6 +2115,48 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
     return order_info.input_order;
 }
 
+AggregationOrderMatch getInputOrderIfAggregationInOrderIsUseful(
+    const AggregatingStep & aggregating,
+    const KeyDescription & sorting_key,
+    const QueryPlan::Node & subtree_above_reading)
+{
+    if ((aggregating.inOrder() && !aggregating.explicitSortingRequired())
+        || aggregating.isGroupingSets()
+        || aggregating.getParams().overflow_row
+        || aggregating.getParams().keys.empty()
+        || sorting_key.column_names.empty())
+    {
+        return {};
+    }
+
+    std::optional<ActionsDAG> dag;
+    FixedColumns fixed_columns;
+    size_t limit = 0;
+    buildSortingDAG(subtree_above_reading, dag, fixed_columns, limit);
+
+    if (dag && !fixed_columns.empty())
+        enrichFixedColumns(*dag, fixed_columns);
+
+    const auto & keys = aggregating.getParams().keys;
+    auto order_info = buildInputOrderFromUnorderedKeys(
+        fixed_columns,
+        dag,
+        keys,
+        sorting_key.expression->getActionsDAG(),
+        sorting_key.column_names,
+        sorting_key.reverse_flags);
+
+    if (!order_info.input_order)
+        return {};
+
+    UnorderedSetWithMemoryTracking<std::string_view> distinct_keys(keys.begin(), keys.end());
+    return AggregationOrderMatch{
+        .input_order = std::move(order_info.input_order),
+        .matched_keys = order_info.sort_description.size(),
+        .total_keys = distinct_keys.size(),
+    };
+}
+
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     if (node.children.size() != 1)

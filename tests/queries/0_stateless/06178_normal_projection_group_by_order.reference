@@ -1,0 +1,64 @@
+-- 2a. No filter, GROUP BY b: projection chosen iff optimize_aggregation_in_order = 1
+1
+1
+0
+-- 2b. Non-selective filter (equal marks), GROUP BY b: projection chosen iff optimize_aggregation_in_order = 1
+1
+0
+-- 2c. Monotonic GROUP BY expression matches projection sorting key
+1
+1
+-- 2d. Combined GROUP BY + ORDER BY + LIMIT selects projection and returns exact results
+1
+0	0
+1	20
+2	40
+3	60
+4	80
+0	0
+1	20
+2	40
+3	60
+4	80
+-- 2e. Multi-key prefix improvement: projection (a, b) beats base (a, v) for GROUP BY a, b at equal marks
+1
+0
+-- 3a. Low-selectivity filter (80% marks > 0.25): base table protected for both aio=1 and aio=0
+0
+1
+0
+-- 3b. ratio = 1.0 disables protection; force_optimize_projection = 1 overrides protection
+1
+1
+-- 3c. High-selectivity filter (10% marks <= 0.25): projection chosen for both aio=1 and aio=0
+1
+1
+-- 3d. ratio = 0.0 keeps base table on non-empty projection, but still picks 0-mark projection
+0
+1
+-- 3f. Setting range validation
+-- 3e. Fixed leading sorting key column: base table ORDER BY (a, k) with WHERE a = 1 protects GROUP BY k
+0
+0
+-- 4. p_ky preserves GROUP BY k and beats both base table and p_y (whose 50% marks > 0.25 threshold)
+1
+1
+-- 5. Partially materialized projection is not picked for GROUP BY order alone; after materializing all parts it is
+0
+1
+-- 6a. EXPLAIN WHATIF: base-table GROUP BY order protection
+status: applicable
+verdict: not chosen
+reason: 80 marks would be read against 100 from the base table, which does not offset losing the base table\'s GROUP BY sort order (ratio 0.25)
+status: applicable
+verdict: chosen
+reason: 10 marks would be read instead of 100 from the base table
+status: applicable
+verdict: chosen (forced)
+reason: `prefer_optimize_projection = 1` overrides the cost; the projection reads 80 marks against 100 from the base table and loses the base table\'s GROUP BY sort order
+-- 6b. EXPLAIN WHATIF: projection serves GROUP BY order with no filter
+status: applicable
+verdict: chosen
+reason: the same 100 marks would be read, and the projection order serves the GROUP BY
+status: not_applicable
+reason: the query has neither a filter nor an ORDER BY or GROUP BY a projection could serve

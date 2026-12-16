@@ -37,10 +37,9 @@ struct HypotheticalProjection
         bool serves_order = false;
         /// the projection order serves the GROUP BY of the query strictly better than the base table
         bool serves_group_by_order = false;
-        /// the projection loses the base table's GROUP BY sort order, so it must read at most
-        /// `group_by_order_ratio` of the base table's marks to beat it
-        bool loses_group_by_order = false;
-        double group_by_order_ratio = 1.0;
+        /// set when the projection loses the base table's GROUP BY sort order: it must read at most
+        /// this fraction of the base table's marks to beat it
+        std::optional<double> lost_group_by_order_ratio;
         /// the query has no filter and no ORDER BY/GROUP BY that a projection can serve
         bool nothing_to_serve = false;
         /// the optimizer rejects every projection for this query, whatever the parts

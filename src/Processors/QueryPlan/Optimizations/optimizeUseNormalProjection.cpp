@@ -34,7 +34,6 @@
 #include <Parsers/IAST.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
-#include <limits>
 #include <tuple>
 #include <unordered_map>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -425,15 +424,8 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     const AggregatingStep * outer_aggregating_step = nullptr;
     if (auto * agg = typeid_cast<AggregatingStep *>(iter->node->step.get()))
-    {
-        if (!(agg->inOrder() && !agg->explicitSortingRequired())
-            && !agg->isGroupingSets()
-            && !agg->getParams().overflow_row
-            && !agg->getParams().keys.empty())
-        {
+        if (canOptimizeAggregationInOrder(*agg))
             outer_aggregating_step = agg;
-        }
-    }
 
     /// Mirrors the gating of `optimizeAggregationInOrder(..., /*before_projections=*/false)` in `optimizeTree.cpp`.
     const bool can_use_agg_in_order = outer_aggregating_step
@@ -560,37 +552,10 @@ UseProjectionsResult optimizeUseNormalProjections(
     };
 
     const auto & subtree_above_reading = *iter->node->children[iter->next_child - 1];
-
-    auto projection_sorting_order_useful = [&](const ProjectionDescription * projection)
-    {
-        if (!outer_sorting_step || !optimization_settings.read_in_order)
-            return false;
-
-        return getInputOrderIfReadInOrderIsUseful(
-                   *outer_sorting_step,
-                   projection->metadata->getSortingKey(),
-                   subtree_above_reading)
-            != nullptr;
-    };
-
     const size_t parent_agg_matched = outer_aggregating_step
-        ? getInputOrderIfAggregationInOrderIsUseful(
-              *outer_aggregating_step,
-              metadata->getSortingKey(),
-              subtree_above_reading).matched_keys
+        ? getMatchedAggregationKeysForInOrder(*outer_aggregating_step, metadata->getSortingKey(), subtree_above_reading)
         : 0;
-
-    auto projection_agg_order_matched = [&](const ProjectionDescription * projection) -> size_t
-    {
-        if (!outer_aggregating_step || (!can_use_agg_in_order && parent_agg_matched == 0))
-            return 0;
-
-        return getInputOrderIfAggregationInOrderIsUseful(
-                   *outer_aggregating_step,
-                   projection->metadata->getSortingKey(),
-                   subtree_above_reading)
-            .matched_keys;
-    };
+    const bool group_by_cost_aware = outer_aggregating_step && (can_use_agg_in_order || parent_agg_matched > 0);
 
     bool optimize_use_projection_filtering = context->getSettingsRef()[Setting::optimize_use_projection_filtering];
     auto projection_query_info = query_info;
@@ -740,8 +705,11 @@ UseProjectionsResult optimizeUseNormalProjections(
         stat.selected_rows = candidate.selected_rows;
         stat.filtered_parts = candidate.filtered_parts;
         candidate.stat = &stat;
-        candidate.serves_sorting_order = projection_sorting_order_useful(projection);
-        candidate.agg_matched_keys = projection_agg_order_matched(projection);
+        candidate.serves_sorting_order = outer_sorting_step && optimization_settings.read_in_order
+            && getInputOrderIfReadInOrderIsUseful(*outer_sorting_step, projection->metadata->getSortingKey(), subtree_above_reading) != nullptr;
+        candidate.agg_matched_keys = group_by_cost_aware
+            ? getMatchedAggregationKeysForInOrder(*outer_aggregating_step, projection->metadata->getSortingKey(), subtree_above_reading)
+            : 0;
 
         LOG_DEBUG(logger, "Projection {} analyzed: {} marks, projection condition {}",
             candidate.projection->name, candidate.sum_marks, stat.condition);
@@ -827,7 +795,6 @@ UseProjectionsResult optimizeUseNormalProjections(
         return true;
     };
 
-    const bool group_by_cost_aware = outer_aggregating_step && (can_use_agg_in_order || parent_agg_matched > 0);
     const size_t required_agg_keys = parent_agg_matched > 0 ? parent_agg_matched : 1;
 
     /// Phase 2: pick the best candidate using a transitive, declaration-order-independent rank:
@@ -842,10 +809,8 @@ UseProjectionsResult optimizeUseNormalProjections(
         const double effective_marks = (group_by_cost_aware && agg_matched >= required_agg_keys)
             ? static_cast<double>(candidate.sum_marks) * group_by_order_ratio
             : static_cast<double>(candidate.sum_marks);
-        const size_t order_rank = candidate.serves_sorting_order
-            ? 1
-            : (group_by_cost_aware ? agg_matched : 0);
-        return std::tuple{!beats, effective_marks, candidate.sum_marks, std::numeric_limits<size_t>::max() - order_rank};
+        const size_t order_rank = candidate.serves_sorting_order ? 1 : (group_by_cost_aware ? agg_matched : 0);
+        return std::tuple{!beats, effective_marks, candidate.sum_marks, -static_cast<Int64>(order_rank)};
     };
 
     auto choose_best_candidate = [&]
@@ -867,20 +832,16 @@ UseProjectionsResult optimizeUseNormalProjections(
     {
         if (!hypothetical)
             return;
-        for (const auto & candidate : candidates)
-        {
-            if (candidate.projection == &hypothetical->projection && candidate.stat)
-            {
-                hypothetical->outcome.serves_order = candidate.serves_sorting_order;
-                hypothetical->outcome.serves_group_by_order
-                    = can_use_agg_in_order && effective_agg_matched_keys(candidate) > parent_agg_matched;
-                hypothetical->outcome.loses_group_by_order = loses_group_by_order(candidate);
-                hypothetical->outcome.group_by_order_ratio = group_by_order_ratio;
-                if (record_forced)
-                    hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || !beats_parent(candidate));
-                break;
-            }
-        }
+        const auto * own = static_cast<const NormalProjectionCandidate *>(findCandidate(candidates, &hypothetical->projection));
+        if (!own || !own->stat)
+            return;
+
+        hypothetical->outcome.serves_order = own->serves_sorting_order;
+        hypothetical->outcome.serves_group_by_order = can_use_agg_in_order && effective_agg_matched_keys(*own) > parent_agg_matched;
+        hypothetical->outcome.lost_group_by_order_ratio
+            = loses_group_by_order(*own) ? std::optional(group_by_order_ratio) : std::nullopt;
+        if (record_forced)
+            hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || !beats_parent(*own));
     };
     /// `forced` matters only with `relax_projection_checks`, which disables the skip-index pass below,
     /// so the primary-key-only parent estimate is the final one here.
@@ -1022,44 +983,33 @@ UseProjectionsResult optimizeUseNormalProjections(
         update_hypothetical_order_outcome(/*record_forced=*/false);
     }
 
-    const bool best_sort_order_helps = improves_sort_order_over_parent(*best_candidate);
+    auto make_reject_message = [&](const NormalProjectionCandidate & candidate)
+    {
+        if (candidate.sum_marks > parent_reading_marks)
+            return PreformattedMessage::create(
+                "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+                candidate.projection->name,
+                candidate.sum_marks,
+                parent_reading_marks);
+        if (candidate.sum_marks == parent_reading_marks && parent_reading_marks > 0 && !improves_sort_order_over_parent(candidate))
+            return PreformattedMessage::create(
+                "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
+                candidate.projection->name,
+                candidate.sum_marks);
+        return PreformattedMessage::create(
+            "Projection {} is usable and requires reading {} marks vs {} in the original table, "
+            "but loses the original table's GROUP BY sort order and exceeds the threshold ratio {}",
+            candidate.projection->name,
+            candidate.sum_marks,
+            parent_reading_marks,
+            group_by_order_ratio);
+    };
 
     /// Phase 4: apply the rejection criteria with the (possibly refined) parent mark count.
-    /// Consider projections with equal read cost only if:
-    /// - `force_optimize_projection` or `prefer_optimize_projection` is enabled, or
-    /// - the parent reading's `selected_marks` becomes zero, or
-    /// - the projection's sort order matches the query's ORDER BY or strictly improves GROUP BY order.
-    /// When the base table already matches a GROUP BY prefix and the projection loses that order,
-    /// require the projection to read at most `optimize_projection_group_by_order_ratio` of the base marks.
     bool best_rejected = false;
     if (!relax_projection_checks && !beats_parent(*best_candidate))
     {
-        PreformattedMessage message;
-        if (best_candidate->sum_marks > parent_reading_marks)
-        {
-            message = PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
-                best_candidate->projection->name,
-                best_candidate->sum_marks,
-                parent_reading_marks);
-        }
-        else if (best_candidate->sum_marks == parent_reading_marks && parent_reading_marks > 0 && !best_sort_order_helps)
-        {
-            message = PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
-                best_candidate->projection->name,
-                best_candidate->sum_marks);
-        }
-        else
-        {
-            message = PreformattedMessage::create(
-                "Projection {} is usable and requires reading {} marks vs {} in the original table, "
-                "but loses the original table's GROUP BY sort order and exceeds the threshold ratio {}",
-                best_candidate->projection->name,
-                best_candidate->sum_marks,
-                parent_reading_marks,
-                group_by_order_ratio);
-        }
+        auto message = make_reject_message(*best_candidate);
         best_candidate->stat->description = message.text;
         result.projection_reject_reasons.try_emplace(best_candidate->projection->name, best_candidate->stat->description);
         LOG_DEBUG(logger, message);
@@ -1075,42 +1025,21 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (!candidate.stat || !candidate.stat->description.empty())
             continue;
 
-        PreformattedMessage message;
-        if (best_rejected)
-        {
-            if (candidate.sum_marks < parent_reading_marks && loses_group_by_order(candidate))
-                message = PreformattedMessage::create(
-                    "Projection {} is usable and requires reading {} marks vs {} in the original table, "
-                    "but loses the original table's GROUP BY sort order and exceeds the threshold ratio {}",
+        auto message = best_rejected
+            ? make_reject_message(candidate)
+            : (candidate.sum_marks < best_candidate->sum_marks
+                ? PreformattedMessage::create(
+                    "Projection {} is usable and requires reading {} marks, but loses GROUP BY sort order compared to projection {} with {} marks",
                     candidate.projection->name,
                     candidate.sum_marks,
-                    parent_reading_marks,
-                    group_by_order_ratio);
-            else
-                message = PreformattedMessage::create(
-                    "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+                    best_candidate->projection->name,
+                    best_candidate->sum_marks)
+                : PreformattedMessage::create(
+                    "Projection {} is usable but requires reading {} marks, which is less efficient than projection {} with {} marks",
                     candidate.projection->name,
                     candidate.sum_marks,
-                    parent_reading_marks);
-        }
-        else if (candidate.sum_marks < best_candidate->sum_marks)
-        {
-            message = PreformattedMessage::create(
-                "Projection {} is usable and requires reading {} marks, but loses GROUP BY sort order compared to projection {} with {} marks",
-                candidate.projection->name,
-                candidate.sum_marks,
-                best_candidate->projection->name,
-                best_candidate->sum_marks);
-        }
-        else
-        {
-            message = PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks, which is less efficient than projection {} with {} marks",
-                candidate.projection->name,
-                candidate.sum_marks,
-                best_candidate->projection->name,
-                best_candidate->sum_marks);
-        }
+                    best_candidate->projection->name,
+                    best_candidate->sum_marks));
         candidate.stat->description = message.text;
         result.projection_reject_reasons.try_emplace(candidate.projection->name, candidate.stat->description);
         LOG_DEBUG(logger, message);
@@ -1207,9 +1136,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     }
 
     /// The parent read keeps all its parts until the projection read is wired in below, so that a rejection reads them all.
-    const auto & parent_parts_with_ranges = parent_reading_select_result->parts_with_ranges;
-    bool has_parent_parts = std::any_of(parent_parts_with_ranges.begin(), parent_parts_with_ranges.end(),
-        [&](const auto & part) { return best_candidate->parent_parts.contains(part.data_part.get()); });
+    bool has_parent_parts = has_surviving_parent_parts(*best_candidate);
 
     /// Only the initiator should read the projection to avoid potential data duplication.
     const bool is_local_plan_for_initiator = reading->isParallelReplicasLocalPlanForInitiator();

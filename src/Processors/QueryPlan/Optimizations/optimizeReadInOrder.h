@@ -17,19 +17,6 @@ using InputOrderInfoPtr = std::shared_ptr<const InputOrderInfo>;
 namespace QueryPlanOptimizations
 {
 
-/// Result of matching a `GROUP BY` key set against a table or projection sorting key.
-struct AggregationOrderMatch
-{
-    InputOrderInfoPtr input_order;
-    /// Number of distinct `GROUP BY` keys matched by a prefix of the sorting key.
-    size_t matched_keys = 0;
-    /// Total number of distinct `GROUP BY` keys in the aggregation step.
-    size_t total_keys = 0;
-
-    bool matchesAny() const { return input_order != nullptr && matched_keys > 0; }
-    bool matchesAll() const { return matchesAny() && matched_keys == total_keys; }
-};
-
 /// Returns the node of the reading step that `optimizeReadInOrder` would find below a sorting step placed on top of `node`,
 /// descending only through the steps it descends itself (expressions, filters, preliminary `DISTINCT`, set-building steps,
 /// and joins with `read_in_order_through_join`), or `nullptr` if there is no such read or it is already read in order.
@@ -51,10 +38,13 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
     ReadFromMerge & merge,
     const QueryPlan::Node & subtree_above_reading);
 
-/// Returns how well `sorting_key` matches the `GROUP BY` keys of `aggregating`, using the same
-/// prefix, fixed-column, and monotonicity analysis as `optimizeAggregationInOrder`.
-/// Returns an empty result if `aggregating` is not eligible or no leading key matches.
-AggregationOrderMatch getInputOrderIfAggregationInOrderIsUseful(
+/// Whether `aggregating` has `GROUP BY` keys and is eligible for `optimizeAggregationInOrder`.
+bool canOptimizeAggregationInOrder(const AggregatingStep & aggregating);
+
+/// Returns the number of `GROUP BY` keys matched by a prefix of `sorting_key`, using the same
+/// prefix, fixed-column, and monotonicity analysis as `optimizeAggregationInOrder` (or 0 if
+/// `aggregating` is not eligible or no leading key matches).
+size_t getMatchedAggregationKeysForInOrder(
     const AggregatingStep & aggregating,
     const KeyDescription & sorting_key,
     const QueryPlan::Node & subtree_above_reading);

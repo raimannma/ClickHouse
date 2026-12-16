@@ -1166,9 +1166,8 @@ void setVerdict(
             return false;
         if (marks == base)
             return outcome.serves_order || outcome.serves_group_by_order || aggregated;
-        if (outcome.loses_group_by_order)
-            return static_cast<double>(marks) <= static_cast<double>(base) * outcome.group_by_order_ratio;
-        return true;
+        return !outcome.lost_group_by_order_ratio
+            || static_cast<double>(marks) <= static_cast<double>(base) * *outcome.lost_group_by_order_ratio;
     };
     if (chosen_in == weighed && outcome.forced)
     {
@@ -1177,7 +1176,7 @@ void setVerdict(
             cost = "the query has no filter or ORDER BY for the projection to help with";
         else if (projection_marks > parent_marks)
             cost = fmt::format("the projection reads {} instead of {} from the base table", marks_text(projection_marks), parent_marks);
-        else if (projection_marks < parent_marks && outcome.loses_group_by_order)
+        else if (projection_marks < parent_marks && outcome.lost_group_by_order_ratio)
             cost = fmt::format(
                 "the projection reads {} against {} from the base table and loses the base table's GROUP BY sort order",
                 marks_text(projection_marks),
@@ -1237,13 +1236,12 @@ void setVerdict(
         result.verdict = chosen_in != 0 ? "chosen" : "not chosen";
         if (projection_marks != parent_marks)
         {
-            if (chosen_in == 0 && projection_marks < parent_marks && outcome.loses_group_by_order
-                && static_cast<double>(projection_marks) > static_cast<double>(parent_marks) * outcome.group_by_order_ratio)
+            if (chosen_in == 0 && projection_marks < parent_marks && outcome.lost_group_by_order_ratio && !beats_base(projection_marks))
                 result.verdict_reason = fmt::format(
                     "{} would be read against {} from the base table, which does not offset losing the base table's GROUP BY sort order (ratio {})",
                     marks_text(projection_marks),
                     parent_marks,
-                    outcome.group_by_order_ratio);
+                    *outcome.lost_group_by_order_ratio);
             else if (chosen_in == 0 && projection_marks < parent_marks)
                 /// another projection beats this one
                 result.verdict_reason = outcome.reason;

@@ -1,0 +1,8 @@
+paper tree (all cols)        oracle_read=0.0000 minmax_read=1.0000 costrata_read=0.9999  skip-of-empty: minmax 0.000 costrata 0.000
+tree on clique, paper QSE (u64-space quant) oracle_read=0.0000 minmax_read=1.0000 costrata_read=0.9411  skip-of-empty: minmax 0.000 costrata 0.059
+tree on clique, exact envelopes oracle_read=0.0000 minmax_read=1.0000 costrata_read=0.0011  skip-of-empty: minmax 0.000 costrata 0.999
+tree on clique, linear 8-bit QSE oracle_read=0.0000 minmax_read=1.0000 costrata_read=0.0058  skip-of-empty: minmax 0.000 costrata 0.994
+tree on clique, linear QSE, k_out=0 oracle_read=0.0000 minmax_read=1.0000 costrata_read=0.9993  skip-of-empty: minmax 0.000 costrata 0.001
+lex (A,B), linear QSE        oracle_read=0.0000 minmax_read=1.0000 costrata_read=0.0000  skip-of-empty: minmax 0.000 costrata 1.000
+
+[exited with code 0]

@@ -1,0 +1,6 @@
+hash(RegionID)x32 + lex x32 stratification, ClickBench layout, 8192-row blocks, block minmax added. Fraction of blocks read vs W-Fuse fingerprint bits f.
+P1 UserID=x                                  f=7:0.0017 f=10:0.0012 f=12:0.0012 f=16:0.0012  oracle 0.0011 exact1d 0.0011
+P11 UserID IN(10) AND ResolutionWidth>=1900  f=7:0.0209 f=10:0.0106 f=12:0.0095 f=16:0.0092  oracle 0.0028 exact1d 0.0109
+P12 URLHash=x AND IsRefresh=1                f=7:0.0247 f=10:0.0204 f=12:0.0198 f=16:0.0197  oracle 0.0180 exact1d 0.0261
+P13 UserID=absent                            f=7:0.0005 f=10:0.0001 f=12:0.0000 f=16:0.0000  oracle 0.0000 exact1d 0.0000
+P10 AdvEngineID=a AND RegionID=r             f=7:0.1018 f=10:0.1017 f=12:0.1017 f=16:0.1017  oracle 0.0813 exact1d 0.1812

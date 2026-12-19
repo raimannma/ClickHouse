@@ -1,0 +1,36 @@
+tree build/load 165.7
+tree_k0 build/load 168.8
+rowpos build/load 27.7
+hr_nocb build/load 6.6
+lex build/load 7.1
+hr_lex build/load 6.8
+workload                                                    oracle     minmax      bloom bloom_eqbytes    exact1d       tree    tree+mm    tree_k0 tree_k0+mm     rowpos  rowpos+mm    hr_nocb hr_nocb+mm        lex     lex+mm     hr_lex  hr_lex+mm
+CB AdvEngineID<>0                                            0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998      0.998
+CB SearchPhrase<>''                                          1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000
+CB UserID=435090932899640449                                 0.000      1.000      0.027      0.001      0.000      0.008      0.008      0.008      0.008      0.008      0.008      0.008      0.008      0.008      0.008      0.008      0.008
+CB SearchEngineID<>0 AND SearchPhrase<>''                    1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000
+CB IsRefresh=0 AND DontCountHits=0                           1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000
+CB TraficSourceID IN(-1,6) AND RefererHash=X                 0.315      1.000      0.336      0.315      0.315      0.319      0.319      0.319      0.319      0.319      0.319      0.319      0.319      0.319      0.319      0.318      0.318
+CB URLHash=X AND IsRefresh=0                                 0.316      1.000      0.340      0.316      0.316      0.321      0.321      0.321      0.321      0.321      0.321      0.321      0.321      0.321      0.321      0.321      0.321
+P1 UserID=x                                                  0.009      0.997      0.033      0.009      0.009      0.017      0.017      0.017      0.017      0.017      0.017      0.017      0.017      0.017      0.017      0.017      0.017
+P2 UserID=x AND EventTime in 1h                              0.000      0.018      0.001      0.000      0.000      0.000      0.000      0.000      0.000      0.000      0.000      0.000      0.000      0.000      0.000      0.000      0.000
+P3 ClientIP=x AND URLHash=y (same block, indep rows)         0.000      0.994      0.005      0.003      0.003      0.002      0.002      0.002      0.002      0.002      0.002      0.001      0.001      0.001      0.001      0.001      0.001
+P4 RegionID=r AND ResolutionWidth>=1900                      0.846      1.000      0.922      0.920      0.920      0.915      0.915      0.915      0.915      0.921      0.921      0.917      0.917      0.899      0.899      0.906      0.906
+P5 FetchTiming>=p99.9                                        0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626      0.626
+P5b FetchTiming>=p99.99                                      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348      0.348
+P6 SendTiming>=p99.9 AND IsMobile=1                          0.833      0.986      0.986      0.986      0.986      0.938      0.938      0.958      0.958      0.977      0.977      0.973      0.973      0.938      0.938      0.938      0.938
+P7 ResolutionWidth~a AND WindowClientHeight~b                0.916      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000      1.000
+P8 SearchPhrase=x AND SearchEngineID=y                       0.862      1.000      0.865      0.862      0.862      0.863      0.863      0.863      0.863      0.863      0.863      0.863      0.863      0.863      0.863      0.863      0.863
+P9 EventTime in 10min                                        0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005      0.005
+P10 AdvEngineID=a AND RegionID=r                             0.239      0.992      0.470      0.460      0.459      0.446      0.446      0.446      0.446      0.455      0.455      0.296      0.296      0.346      0.346      0.310      0.310
+P11 UserID IN(10) AND ResolutionWidth>=1900                  0.024      1.000      0.296      0.095      0.092      0.153      0.153      0.151      0.151      0.161      0.161      0.160      0.160      0.119      0.119      0.127      0.127
+P12 URLHash=x AND IsRefresh=1                                0.020      0.997      0.066      0.043      0.042      0.049      0.049      0.049      0.049      0.050      0.050      0.049      0.049      0.025      0.025      0.024      0.024
+P13 UserID=absent                                            0.000      1.000      0.025      0.000      0.000      0.007      0.007      0.007      0.007      0.007      0.007      0.007      0.007      0.007      0.007      0.007      0.007
+P14 UserID=x AND URLHash=y (same block, indep rows)          0.000      0.998      0.004      0.002      0.002      0.001      0.001      0.001      0.001      0.001      0.001      0.001      0.001      0.001      0.001      0.001      0.001
+index MB {'tree': 40.37, 'tree_k0': 39.34, 'rowpos': 40.37, 'hr_nocb': 33.78, 'lex': 40.19, 'hr_lex': 47.36}
+tree {'UserID': 6.117, 'ClientIP': 6.066, 'URLHash': 11.01, 'RefererHash': 9.477, 'RegionID': 0.67, 'SearchPhraseHash': 2.225}
+tree_k0 {'UserID': 6.117, 'ClientIP': 6.066, 'URLHash': 11.01, 'RefererHash': 9.477, 'RegionID': 0.67, 'SearchPhraseHash': 2.225}
+rowpos {'UserID': 6.117, 'ClientIP': 6.066, 'URLHash': 11.01, 'RefererHash': 9.477, 'RegionID': 0.67, 'SearchPhraseHash': 2.225}
+hr_nocb {'UserID': 4.971, 'ClientIP': 4.929, 'URLHash': 9.104, 'RefererHash': 7.851, 'RegionID': 0.293, 'SearchPhraseHash': 1.824}
+lex {'UserID': 6.554, 'ClientIP': 6.53, 'URLHash': 10.369, 'RefererHash': 8.601, 'RegionID': 1.469, 'SearchPhraseHash': 1.858}
+hr_lex {'UserID': 7.701, 'ClientIP': 7.659, 'URLHash': 12.919, 'RefererHash': 10.842, 'RegionID': 1.019, 'SearchPhraseHash': 2.412}
